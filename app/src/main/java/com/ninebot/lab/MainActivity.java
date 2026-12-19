@@ -1255,9 +1255,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             status("请先输入设备序列号（14 位字母数字）。");
             return;
         }
-        byte[] firmware = rescueTft ? tftFirmware : disFirmware;
+        byte[] firmware = rescueTft ? rescueTftFirmware : rescueDisFirmware;
         if (firmware == null) {
-            status("请先选择 " + (rescueTft ? "TFT" : "DIS") + " 固件文件。");
+            status("请先在救砖页选择 " + (rescueTft ? "TFT" : "DIS") + " 固件文件。");
             return;
         }
         if (!hasBlePermissions()) {
