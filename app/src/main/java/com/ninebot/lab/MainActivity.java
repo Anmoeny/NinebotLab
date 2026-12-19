@@ -125,6 +125,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private TextView rescueHintView;
     private LinearLayout downloadedHost;
     private LinearLayout rescueDownloadedHost;
+    private String downloadedSignature;
     private View downloadedBox;
     private View rescueDownloadedBox;
     private LinearLayout deviceListContainer;
@@ -165,6 +166,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean pendingRescueStart;
     private boolean currentOtaIsTft;
     private boolean tftStopRequested;
+    private boolean wifiStopRequested;
+    private boolean userStopRequested;
 
     private final Runnable finishScanRunnable = this::finishScan;
 
@@ -705,6 +708,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void renderDownloaded() {
+        downloadedSignature = null;
         renderDownloadedInto(downloadedHost, false);
     }
 
@@ -1375,10 +1379,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return;
         }
         tftStopRequested = true;
+        userStopRequested = true;
         status("正在停止 TFT 写入…");
         log("[OTA] stop requested");
         updateConnectionUi(client.isAuthenticated());
-        if (wifiOtaInProgress) tftWifiOtaClient.cancel();
+        if (wifiOtaInProgress) {
+            wifiStopRequested = true;
+            tftWifiOtaClient.cancel();
+        }
         if (client.isOtaInProgress()) client.abortTftOta();
     }
 
@@ -1540,6 +1548,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void startDisOta(byte[] firmware, String fileName) {
+        userStopRequested = false;
         currentOtaIsTft = false;
         tftStopRequested = false;
         otaInProgress = true;
@@ -1563,14 +1572,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
         }).whenComplete((unused, error) -> runOnUiThread(() -> {
             if (error == null) {
+                boolean rescue = rescueActive;
                 otaInProgress = false;
                 tftStopRequested = false;
+                userStopRequested = false;
+                rescueActive = false;
                 updateConnectionUi(true);
                 finishOtaProgress(true, "完成 · IAP CRC 已通过");
                 status("DIS 写入完成，校验通过。");
                 log("[DIS OTA] completed");
-                backupAfterFlash(firmware, fileName, "DIS", rescueActive);
-                rescueActive = false;
+                backupAfterFlash(firmware, fileName, "DIS", rescue);
             } else {
                 finishTftWithError("DIS", error);
             }
@@ -1578,6 +1589,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void startTftOta(byte[] firmware, String fileName) {
+        userStopRequested = false;
         currentOtaIsTft = true;
         tftStopRequested = false;
         otaInProgress = true;
@@ -1601,14 +1613,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
         }).whenComplete((unused, error) -> runOnUiThread(() -> {
             if (error == null) {
+                boolean rescue = rescueActive;
                 otaInProgress = false;
                 tftStopRequested = false;
+                userStopRequested = false;
+                rescueActive = false;
                 updateConnectionUi(true);
                 finishOtaProgress(true, "完成 · IAP RESET 已发送");
                 status("TFT 写入完成，仪表将自动重启。");
                 log("[TFT OTA] completed");
-                backupAfterFlash(firmware, fileName, "TFT", rescueActive);
-                rescueActive = false;
+                backupAfterFlash(firmware, fileName, "TFT", rescue);
             } else {
                 finishTftWithError("TFT", error);
             }
@@ -1818,6 +1832,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         wifiOtaInProgress = true;
         currentOtaIsTft = true;
         tftStopRequested = false;
+        userStopRequested = false;
         otaInProgress = true;
         updateConnectionUi(client.isAuthenticated());
         showOtaProgress(fileName, firmware.length);
@@ -1851,11 +1866,23 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                             wifiOtaInProgress = false;
                             otaInProgress = false;
                             tftStopRequested = false;
+                            userStopRequested = false;
                             updateConnectionUi(client.isAuthenticated());
                             finishOtaProgress(true, "完成 · Wi-Fi 校验通过并已发送重启");
                             status("TFT Wi-Fi 写入完成，仪表将自动重启。");
                             log("[TFT WIFI OTA] completed");
                             backupAfterFlash(firmware, fileName, "TFT", false);
+                        } else if (wifiStopRequested) {
+                            wifiStopRequested = false;
+                            userStopRequested = false;
+                            wifiOtaInProgress = false;
+                            otaInProgress = false;
+                            tftStopRequested = false;
+                            rescueActive = false;
+                            updateConnectionUi(client.isAuthenticated());
+                            finishOtaProgress(false, "已按要求停止");
+                            status("已停止 TFT Wi-Fi 写入 · 仪表未完成刷新");
+                            log("[TFT WIFI OTA] stopped by user");
                         } else {
                             wifiOtaInProgress = false;
                             fallbackToBle(firmware, fileName, error2);
@@ -1886,10 +1913,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void finishTftWithError(String channel, Throwable error) {
+        boolean stopped = userStopRequested;
+        userStopRequested = false;
         otaInProgress = false;
         tftStopRequested = false;
         rescueActive = false;
         updateConnectionUi(client.isAuthenticated());
+        if (stopped) {
+            finishOtaProgress(false, "已按要求停止");
+            status(channel + " 写入已停止 · 设备可能需要重新写入一次");
+            log("[" + channel + " OTA] stopped by user");
+            return;
+        }
         String message = safeMessage(error);
         finishOtaProgress(false, "失败 · " + message);
         status(channel + " 写入失败：" + message);
@@ -2154,6 +2189,21 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 status("固件不存在，可能已被清理：" + name);
             }
         }
+        VehicleModelCatalog.load(this);
+        refreshDownloadedIfChanged();
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    /** 已下载固件没变化就不重建列表，避免每次回到首页把滚动位置顶回顶部。 */
+    private void refreshDownloadedIfChanged() {
+        java.util.List<java.io.File> files = FirmwareRepository.downloaded(this);
+        StringBuilder builder = new StringBuilder();
+        for (java.io.File file : files) {
+            builder.append(file.getName()).append(':').append(file.length()).append(';');
+        }
+        String signature = builder.toString();
+        if (signature.equals(downloadedSignature)) return;
+        downloadedSignature = signature;
         renderDownloaded();
         renderDownloadedInto(rescueDownloadedHost, true);
     }
@@ -2243,6 +2293,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             pendingWifiFileName = null;
             if (firmware == null) return;
             otaInProgress = true;
+            wifiStopRequested = false;
             updateConnectionUi(true);
             if (granted) {
                 startTftWifiOta(firmware, name);
@@ -2320,6 +2371,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     @Override protected void onDestroy() {
+        FirstRunGate.dismiss();
         handler.removeCallbacksAndMessages(null);
         if (scanning && scanner != null) {
             try {

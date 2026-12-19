@@ -30,6 +30,8 @@ final class FirstRunGate {
 
     static final String PHRASE = "我已知悉以上风险并同意继续使用软件";
 
+    private static Dialog current;
+
     private FirstRunGate() { }
 
     static boolean isAccepted(Context context) {
@@ -45,6 +47,18 @@ final class FirstRunGate {
     static void showIfNeeded(final Activity activity) {
         if (isAccepted(activity)) return;
         show(activity);
+    }
+
+    /** 页面销毁时收起，避免 WindowLeaked。 */
+    static void dismiss() {
+        Dialog dialog = current;
+        current = null;
+        if (dialog != null && dialog.isShowing()) {
+            try {
+                dialog.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private static int dp(Context context, float value) {
@@ -145,15 +159,24 @@ final class FirstRunGate {
             if (!view.canScrollVertically(1)) unlock.run();
         });
 
+        // 输入框拿到焦点时把内容顶到最底，键盘就不会压住声明传递区
+        if (inputRef[0] != null) {
+            inputRef[0].setOnFocusChangeListener((view, focused) -> {
+                if (focused) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            });
+        }
+
         dialog.setContentView(root);
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawableResource(android.R.color.transparent);
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(.78f);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             window.setLayout(LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.MATCH_PARENT);
         }
+        current = dialog;
         dialog.show();
 
         // 内容不够一屏时无需滑动
@@ -226,6 +249,7 @@ final class FirstRunGate {
         confirm.setOnClickListener(view -> {
             if (!unlocked[0]) return;
             markAccepted(activity);
+            current = null;
             dialog.dismiss();
         });
         confirmRef[0] = confirm;

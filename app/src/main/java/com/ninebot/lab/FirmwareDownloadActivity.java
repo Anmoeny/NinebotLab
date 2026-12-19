@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** 固件下载：列出上游仓库 assets 里的 .bin，按需下载到 data 目录。 */
 public final class FirmwareDownloadActivity extends Activity {
@@ -30,7 +31,7 @@ public final class FirmwareDownloadActivity extends Activity {
     private static final int MAX_TASK_ROWS = 3;
 
     private final Map<String, TextView> chips = new HashMap<>();
-    private final Map<String, Integer> progress = new HashMap<>();
+    private final Map<String, Integer> progress = new ConcurrentHashMap<>();
     private final Map<String, View> taskRows = new HashMap<>();
     private final Map<String, UiProgressView> taskBars = new HashMap<>();
     private final Map<String, TextView> taskPercents = new HashMap<>();
