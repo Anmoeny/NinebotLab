@@ -41,8 +41,10 @@ public final class FirmwareDownloadActivity extends Activity {
     private TextView statusView;
     private TextView subtitleView;
     private TextView refreshButton;
-    private LinearLayout sourceBar;
+    private LinearLayout sourceField;
+    private TextView sourceValue;
     private LinearLayout filterBar;
+    private List<FirmwareRepository.Source> sources = new ArrayList<>();
     private static final int MAX_PARALLEL = 3;
     private static final int MAX_TASK_ROWS = 3;
 
@@ -56,7 +58,7 @@ public final class FirmwareDownloadActivity extends Activity {
     private LinearLayout taskCard;
     private TextView taskTitle;
     private boolean loading;
-    private String sourceId = FirmwareRepository.SRC_UPSTREAM;
+    private String sourceId = "";
     private int filter = FILTER_ALL;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -65,11 +67,14 @@ public final class FirmwareDownloadActivity extends Activity {
         window.setStatusBarColor(AppUi.BG);
         window.setNavigationBarColor(AppUi.BG);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        sourceId = prefs.getString(KEY_SOURCE, FirmwareRepository.SRC_UPSTREAM);
+        sources = new ArrayList<>(FirmwareRepository.sources(this));
+        sourceId = resolveSourceId(prefs.getString(KEY_SOURCE, ""));
         filter = prefs.getInt(KEY_FILTER, FILTER_ALL);
         setContentView(createContentView());
-        renderList(FirmwareRepository.cached(this, sourceId));
-        refresh(FirmwareRepository.cached(this, sourceId).isEmpty());
+        List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
+        renderList(cached);
+        refresh(cached.isEmpty());
+        loadNodes();
     }
 
     private int dp(float value) {
@@ -85,7 +90,7 @@ public final class FirmwareDownloadActivity extends Activity {
 
         LinearLayout bar = AppUi.row(this);
         bar.setPadding(0, 0, 0, dp(6));
-        hintView = AppUi.mono(this, FirmwareRepository.source(sourceId).hint(), 10, AppUi.DIM);
+        hintView = AppUi.mono(this, FirmwareRepository.source(this, sourceId).hint(), 10, AppUi.DIM);
         bar.addView(hintView, new LinearLayout.LayoutParams(0, -2, 1f));
 
         refreshButton = AppUi.button(this, "刷新列表", false);
@@ -167,8 +172,24 @@ public final class FirmwareDownloadActivity extends Activity {
 
         LinearLayout sourceRow = AppUi.row(this);
         sourceRow.addView(AppUi.label(this, "下载源"), new LinearLayout.LayoutParams(dp(52), -2));
-        sourceBar = AppUi.row(this);
-        sourceRow.addView(sourceBar, new LinearLayout.LayoutParams(0, -2, 1f));
+        sourceField = AppUi.row(this);
+        sourceField.setPadding(dp(12), 0, dp(10), 0);
+        sourceField.setMinimumHeight(dp(42));
+        sourceField.setBackground(AppUi.shape(this, AppUi.SURFACE_ALT, AppUi.BORDER, 12));
+        sourceValue = AppUi.text(this, currentSourceLabel(), 13, AppUi.TEXT);
+        sourceValue.setTypeface(AppUi.MEDIUM);
+        sourceValue.setSingleLine(true);
+        sourceValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sourceField.addView(sourceValue, new LinearLayout.LayoutParams(0, -2, 1f));
+        UiIconView chevron = new UiIconView(this, "chevron-down", AppUi.MUTED);
+        LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(dp(18), dp(18));
+        chevronParams.setMargins(dp(8), 0, 0, 0);
+        sourceField.addView(chevron, chevronParams);
+        sourceField.setClickable(true);
+        sourceField.setFocusable(true);
+        AppMotion.pressFeedback(sourceField);
+        sourceField.setOnClickListener(view -> showSourcePicker());
+        sourceRow.addView(sourceField, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(sourceRow);
 
         LinearLayout filterRow = AppUi.row(this);
@@ -178,33 +199,92 @@ public final class FirmwareDownloadActivity extends Activity {
         filterRow.addView(filterBar, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(filterRow);
 
-        buildSourceChips();
+        updateSourceLabel();
         buildFilterChips();
         card.setLayoutParams(params);
         return card;
     }
 
-    private void buildSourceChips() {
-        if (sourceBar == null) return;
-        sourceBar.removeAllViews();
-        List<FirmwareRepository.Source> sources = FirmwareRepository.sources();
-        for (int index = 0; index < sources.size(); index++) {
-            FirmwareRepository.Source source = sources.get(index);
-            final String id = source.id;
-            TextView chip = segment(source.label, id.equals(sourceId));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(32), 1f);
-            if (index > 0) params.setMargins(dp(8), 0, 0, 0);
-            chip.setOnClickListener(view -> {
-                if (id.equals(sourceId)) return;
-                sourceId = id;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SOURCE, id).apply();
-                buildSourceChips();
-                List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
-                renderList(cached);
-                refresh(cached.isEmpty());
-            });
-            sourceBar.addView(chip, params);
+    /** 下拉框里显示的当前节点名。 */
+    private String currentSourceLabel() {
+        for (FirmwareRepository.Source item : sources) {
+            if (item.id.equals(sourceId)) return item.label;
         }
+        return sources.isEmpty() ? "未配置节点" : sources.get(0).label;
+    }
+
+    /** 记住的选中项如果已经不在节点清单里，退到第一个可用节点。 */
+    private String resolveSourceId(String stored) {
+        if (sources.isEmpty()) return stored == null ? "" : stored;
+        for (FirmwareRepository.Source item : sources) {
+            if (item.id.equals(stored)) return stored;
+        }
+        return sources.get(0).id;
+    }
+
+    private void showSourcePicker() {
+        if (sources.isEmpty()) {
+            status("节点清单还没加载出来，稍等一下再点。");
+            loadNodes();
+            return;
+        }
+        CharSequence[] names = new CharSequence[sources.size()];
+        int checked = 0;
+        for (int i = 0; i < sources.size(); i++) {
+            FirmwareRepository.Source item = sources.get(i);
+            names[i] = item.label + " · " + item.repo;
+            if (item.id.equals(sourceId)) checked = i;
+        }
+        new AppDialog.Builder(this)
+                .setTitle("选择下载源")
+                .setSingleChoiceItems(names, checked, (dialog, index) -> {
+                    FirmwareRepository.Source picked = sources.get(index);
+                    if (picked.id.equals(sourceId)) return;
+                    sourceId = picked.id;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putString(KEY_SOURCE, sourceId).apply();
+                    updateSourceLabel();
+                    List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
+                    renderList(cached);
+                    refresh(cached.isEmpty());
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void updateSourceLabel() {
+        if (sourceValue != null) sourceValue.setText(currentSourceLabel());
+        FirmwareRepository.Source source = FirmwareRepository.source(this, sourceId);
+        if (hintView != null) hintView.setText(source.hint());
+    }
+
+    /** 拉一遍 node_url.xml，节点有变化就刷新下拉框，命中的节点消失了就切到第一个。 */
+    private void loadNodes() {
+        new Thread(() -> {
+            try {
+                List<FirmwareRepository.Source> latest = FirmwareRepository.loadSources(this);
+                runOnUiThread(() -> {
+                    if (latest.isEmpty()) return;
+                    String previous = sourceId;
+                    sources = new ArrayList<>(latest);
+                    sourceId = resolveSourceId(previous);
+                    updateSourceLabel();
+                    if (!sourceId.equals(previous)) {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                                .putString(KEY_SOURCE, sourceId).apply();
+                        List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
+                        renderList(cached);
+                        refresh(cached.isEmpty());
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (sources.isEmpty()) {
+                        status("节点清单加载失败：" + (error.getMessage() == null ? "网络异常" : error.getMessage()));
+                    }
+                });
+            }
+        }, "node-list").start();
     }
 
     private void buildFilterChips() {
@@ -263,7 +343,7 @@ public final class FirmwareDownloadActivity extends Activity {
         chips.clear();
         List<FirmwareRepository.Entry> all = currentEntries;
         List<FirmwareRepository.Entry> entries = filtered(all);
-        String sourceTag = FirmwareRepository.source(sourceId).label;
+        String sourceTag = FirmwareRepository.source(this, sourceId).label;
         if (all.isEmpty()) {
             if (subtitleView != null) subtitleView.setText(sourceTag + " · data/firmware");
             TextView empty = AppUi.text(this, loading ? "正在加载固件列表…" : "无可用固件 · 点刷新重试",
@@ -528,7 +608,7 @@ public final class FirmwareDownloadActivity extends Activity {
         loading = true;
         final String requestSource = sourceId;
         if (!silent) {
-            status("正在拉取 " + FirmwareRepository.source(requestSource).label + " 固件列表…");
+            status("正在拉取 " + FirmwareRepository.source(this, requestSource).label + " 固件列表…");
         } else {
             renderList(FirmwareRepository.cached(this, requestSource));
         }
@@ -543,7 +623,7 @@ public final class FirmwareDownloadActivity extends Activity {
                             + FirmwareRepository.lastSource + " · "
                             + timeLabel(FirmwareRepository.cachedAt(this, requestSource)));
                     if (hintView != null) {
-                        hintView.setText(FirmwareRepository.source(requestSource).hint() + " · 更新于 "
+                        hintView.setText(FirmwareRepository.source(this, requestSource).hint() + " · 更新于 "
                                 + timeLabel(FirmwareRepository.cachedAt(this, requestSource)));
                     }
                 });

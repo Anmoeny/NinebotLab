@@ -20,57 +20,64 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 固件索引与下载。支持两个下载源：
- * <ul>
- *   <li>{@link #SRC_UPSTREAM} 上游 {@code EVWD1337/NinebotDebug} 的 {@code app/src/main/assets/}</li>
- *   <li>{@link #SRC_MINE} 自己的 {@code Anmoeny/NinebotLab} 的 {@code firmware/}</li>
- * </ul>
- * 两个源各用一套索引缓存，下载地址按源拼；文件统一落在 data/firmware。
+ * 固件索引与下载。下载源不写死在代码里，而是读仓库根目录的 {@code node_url.xml}
+ * （内容是 JSON 数组：{@code [{name, url}]}，url 形如
+ * {@code https://github.com/<owner>/<repo>/tree/<branch>/<dir>}），
+ * 节点名称取 JSON 里的 name。每个源各用一套索引缓存，下载地址按源拼；文件统一落在 data/firmware。
  */
 final class FirmwareRepository {
-    static final String SRC_UPSTREAM = "upstream";
-    static final String SRC_MINE = "mine";
-
     private static final String PREFS = "ninebot_lab_firmware_index";
     private static final String USER_AGENT = "NinebotLab/1.5";
 
-    /** 一个下载源：仓库、目录、以及由它们派生出的各类入口地址。 */
+    /** 节点清单地址：先 GitHub 原始文件，再走镜像。 */
+    private static final String NODES_RAW =
+            "https://raw.githubusercontent.com/Anmoeny/NinebotLab/main/node_url.xml";
+    private static final String[] NODES_MIRRORS = {
+            "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/node_url.xml",
+            "https://fastly.jsdelivr.net/gh/Anmoeny/NinebotLab@main/node_url.xml",
+            "https://gcore.jsdelivr.net/gh/Anmoeny/NinebotLab@main/node_url.xml"};
+    private static final String KEY_NODES = "nodes_v1";
+
+    /** 一个下载源：仓库、分支、目录，以及由它们派生出的各类入口地址。 */
     static final class Source {
         final String id;
         final String label;
         final String repo;
-        /** 目录，带首尾斜杠，例如 {@code app/src/main/assets/}。 */
+        final String branch;
+        /** 目录，带结尾斜杠，例如 {@code app/src/main/assets/}。 */
         final String path;
 
-        Source(String id, String label, String repo, String path) {
-            this.id = id;
+        Source(String label, String repo, String branch, String path) {
+            this.id = repo + "#" + path;
             this.label = label;
             this.repo = repo;
-            this.path = path;
+            this.branch = branch == null || branch.isEmpty() ? "main" : branch;
+            this.path = path.endsWith("/") ? path : path + "/";
         }
 
         String hint() {
-            return repo + " · " + path.replaceAll("/$", "");
+            return repo + " · " + this.path.replaceAll("/$", "");
         }
 
         String atomFeed() {
-            return "https://github.com/" + repo + "/commits/main.atom";
+            return "https://github.com/" + this.repo + "/commits/" + this.branch + ".atom";
         }
 
         String flatIndex(String tag) {
-            return "https://data.jsdelivr.com/v1/package/gh/" + repo + "@" + tag + "/flat";
+            return "https://data.jsdelivr.com/v1/package/gh/" + this.repo + "@" + tag + "/flat";
         }
 
         String githubContents() {
-            return "https://api.github.com/repos/" + repo + "/contents/" + path;
+            return "https://api.github.com/repos/" + this.repo + "/contents/" + this.path;
         }
 
         String githubTree() {
-            return "https://github.com/" + repo + "/tree/main/" + path;
+            return "https://github.com/" + this.repo + "/tree/" + this.branch + "/" + this.path;
         }
 
         String rawFile(String name) {
-            return "https://raw.githubusercontent.com/" + repo + "/main/" + path + encode(name);
+            return "https://raw.githubusercontent.com/" + this.repo + "/" + this.branch
+                    + "/" + this.path + encode(name);
         }
     }
 
@@ -80,19 +87,17 @@ final class FirmwareRepository {
             "https://gcore.jsdelivr.net",
             "https://testingcf.jsdelivr.net"};
 
-    private static final Source UPSTREAM = new Source(
-            SRC_UPSTREAM, "原仓库", "EVWD1337/NinebotDebug", "app/src/main/assets/");
-    private static final Source MINE = new Source(
-            SRC_MINE, "我的仓库", "Anmoeny/NinebotLab", "firmware/");
-
-    private static final List<Source> SOURCES;
+    /** 网络拿不到节点清单时的兜底，和 node_url.xml 里的两个节点一致。 */
+    private static final List<Source> FALLBACK;
 
     static {
         List<Source> list = new ArrayList<>();
-        list.add(UPSTREAM);
-        list.add(MINE);
-        SOURCES = Collections.unmodifiableList(list);
+        list.add(new Source("恶世", "EVWD1337/NinebotDebug", "main", "app/src/main/assets"));
+        list.add(new Source("网络收集", "Anmoeny/NinebotLab", "main", "firmware"));
+        FALLBACK = Collections.unmodifiableList(list);
     }
+
+    private static volatile List<Source> active;
 
     /** 最近一次成功刷新用的来源，页面用来显示诊断信息。 */
     static volatile String lastSource = "";
@@ -100,15 +105,81 @@ final class FirmwareRepository {
     private FirmwareRepository() {
     }
 
-    static List<Source> sources() {
-        return SOURCES;
+    /** 当前可用的节点：有缓存用缓存，没缓存用兜底。 */
+    static synchronized List<Source> sources(Context context) {
+        if (active == null || active.isEmpty()) active = cachedSources(context);
+        return active;
     }
 
-    static Source source(String id) {
-        for (Source item : SOURCES) {
+    static List<Source> cachedSources(Context context) {
+        List<Source> parsed = parseNodes(prefs(context).getString(KEY_NODES, ""));
+        return parsed.isEmpty() ? FALLBACK : parsed;
+    }
+
+    /** 联网刷新节点清单；页面切下拉框时用。 */
+    static synchronized List<Source> loadSources(Context context) throws Exception {
+        Exception failure = null;
+        String[] urls = new String[NODES_MIRRORS.length + 1];
+        urls[0] = NODES_RAW;
+        System.arraycopy(NODES_MIRRORS, 0, urls, 1, NODES_MIRRORS.length);
+        for (String url : urls) {
+            try {
+                String text = fetch(url, 12000);
+                List<Source> parsed = parseNodes(text);
+                if (!parsed.isEmpty()) {
+                    prefs(context).edit().putString(KEY_NODES, text).apply();
+                    active = parsed;
+                    return parsed;
+                }
+            } catch (Exception error) {
+                failure = error;
+            }
+        }
+        if (failure != null) throw failure;
+        throw new Exception("节点清单为空");
+    }
+
+    /** 解析 node_url.xml：JSON 数组，每项 {name, url}，url 里的 owner/repo、branch、目录都要拆出来。 */
+    static List<Source> parseNodes(String text) {
+        List<Source> list = new ArrayList<>();
+        if (text == null || text.trim().isEmpty()) return list;
+        try {
+            int start = text.indexOf('[');
+            int end = text.lastIndexOf(']');
+            if (start < 0 || end <= start) return list;
+            JSONArray array = new JSONArray(text.substring(start, end + 1));
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                String url = item.optString("url", "").trim();
+                String name = item.optString("name", "").trim();
+                java.util.regex.Matcher matcher = java.util.regex.Pattern
+                        .compile("github\\.com/([^/\\s]+)/([^/\\s]+)/(?:tree|blob)/([^/\\s]+)/([^\\s?#]+)")
+                        .matcher(url);
+                if (!matcher.find()) continue;
+                String repo = matcher.group(1) + "/" + matcher.group(2);
+                String branch = matcher.group(3);
+                String path = matcher.group(4).replaceAll("^/+|/+$", "");
+                if (path.isEmpty()) continue;
+                Source source = new Source(name.isEmpty() ? matcher.group(1) : name, repo, branch, path);
+                if (!seen.add(source.id)) continue;
+                list.add(source);
+            }
+        } catch (Exception ignored) {
+        }
+        return list;
+    }
+
+    static Source source(Context context, String id) {
+        List<Source> list = sources(context);
+        for (Source item : list) {
             if (item.id.equals(id)) return item;
         }
-        return UPSTREAM;
+        for (Source item : FALLBACK) {
+            if (item.id.equals(id)) return item;
+        }
+        return list.isEmpty() ? FALLBACK.get(0) : list.get(0);
     }
 
     static final class Entry {
@@ -199,12 +270,8 @@ final class FirmwareRepository {
         return "sha_v2_" + sourceId;
     }
 
-    static List<Entry> cached(Context context) {
-        return cached(context, SRC_UPSTREAM);
-    }
-
     static List<Entry> cached(Context context, String sourceId) {
-        Source source = source(sourceId);
+        Source source = source(context, sourceId);
         List<Entry> list = new ArrayList<>();
         try {
             String raw = prefs(context).getString(keyList(source.id), "");
@@ -226,19 +293,19 @@ final class FirmwareRepository {
         return list;
     }
 
-    static long cachedAt(Context context) {
-        return cachedAt(context, SRC_UPSTREAM);
-    }
-
     static long cachedAt(Context context, String sourceId) {
-        return prefs(context).getLong(keyTime(source(sourceId).id), 0L);
+        return prefs(context).getLong(keyTime(source(context, sourceId).id), 0L);
     }
 
-    /** 启动时预热两个源的索引，进下载页就能直接出列表。 */
+    /** 启动时先更新节点清单，再把每个节点的索引预热一遍，进下载页就能直接出列表。 */
     static void prefetch(Context context) {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
-            for (Source source : SOURCES) {
+            try {
+                loadSources(app);
+            } catch (Exception ignored) {
+            }
+            for (Source source : sources(app)) {
                 try {
                     refresh(app, source.id);
                 } catch (Exception ignored) {
@@ -247,12 +314,8 @@ final class FirmwareRepository {
         }, "firmware-prefetch").start();
     }
 
-    static synchronized List<Entry> refresh(Context context) throws Exception {
-        return refresh(context, SRC_UPSTREAM);
-    }
-
     static synchronized List<Entry> refresh(Context context, String sourceId) throws Exception {
-        Source source = source(sourceId);
+        Source source = source(context, sourceId);
         Exception failure = null;
         List<Entry> cached = cached(context, source.id);
 
@@ -260,7 +323,8 @@ final class FirmwareRepository {
         for (int host = 0; host < CDN_HOSTS.length; host++) {
             try {
                 List<Entry> parsed = parseCdnListing(
-                        fetch(CDN_HOSTS[host] + "/gh/" + source.repo + "@main/" + source.path, 25000),
+                        fetch(CDN_HOSTS[host] + "/gh/" + source.repo + "@" + source.branch + "/"
+                                + source.path, 25000),
                         source);
                 if (!parsed.isEmpty()) {
                     lastSource = source.label + " · CDN 目录" + (host == 0 ? "" : " #" + host);
@@ -289,9 +353,9 @@ final class FirmwareRepository {
 
         // 3) 退：分支快照（可能落后上游若干次提交）
         try {
-            List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex("main"), 20000), source);
+            List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(source.branch), 20000), source);
             if (!parsed.isEmpty()) {
-                lastSource = source.label + " · 清单@main（可能滞后）";
+                lastSource = source.label + " · 清单@" + source.branch + "（可能滞后）";
                 storeGuarded(context, source, parsed, sha, cached);
                 return parsed;
             }
@@ -327,17 +391,15 @@ final class FirmwareRepository {
         throw new Exception("远端没有可用的 .bin 固件");
     }
 
-    /** 每个源各自记住解析到的 main 提交号。 */
-    private static volatile String resolvedShaUpstream = "";
-    private static volatile String resolvedShaMine = "";
+    /** 每个源各自记住解析到的提交号。 */
+    private static final java.util.Map<String, String> RESOLVED_SHA = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static String versionTag(Source source) {
-        String sha = SRC_MINE.equals(source.id) ? resolvedShaMine : resolvedShaUpstream;
-        return sha == null || sha.isEmpty() ? "main" : sha;
+        String sha = RESOLVED_SHA.get(source.id);
+        return sha == null || sha.isEmpty() ? source.branch : sha;
     }
 
     private static String resolveHead(Context context, Source source) {
-        boolean mine = SRC_MINE.equals(source.id);
         String cached = prefs(context).getString(keySha(source.id), "");
         try {
             String feed = fetch(source.atomFeed(), 12000);
@@ -345,17 +407,13 @@ final class FirmwareRepository {
                     java.util.regex.Pattern.compile("Grit::Commit/([0-9a-f]{40})").matcher(feed);
             if (matcher.find()) {
                 String sha = matcher.group(1);
-                if (mine) resolvedShaMine = sha;
-                else resolvedShaUpstream = sha;
+                RESOLVED_SHA.put(source.id, sha);
                 prefs(context).edit().putString(keySha(source.id), sha).apply();
                 return sha;
             }
         } catch (Exception ignored) {
         }
-        if (cached != null && !cached.isEmpty()) {
-            if (mine) resolvedShaMine = cached;
-            else resolvedShaUpstream = cached;
-        }
+        if (cached != null && !cached.isEmpty()) RESOLVED_SHA.put(source.id, cached);
         return cached == null ? "" : cached;
     }
 
