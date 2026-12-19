@@ -2,6 +2,8 @@ package com.ninebot.lab;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -28,6 +30,7 @@ final class RunLog {
     private static final List<String> lines = new ArrayList<>();
     private static final List<Runnable> listeners = new ArrayList<>();
     private static Context appContext;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static boolean loaded;
     private static int sincePersist;
     private static boolean dirty;
@@ -189,11 +192,15 @@ final class RunLog {
         synchronized (listeners) {
             copy = new ArrayList<>(listeners);
         }
-        for (Runnable listener : copy) {
-            try {
-                listener.run();
-            } catch (Exception ignored) {
+        // 日志来源可能是蓝牙线程：监听方大多直接改 UI，统一甩回主线程再跑，
+        // 免得跨线程碰 View 造成偶发黑屏/卡死。
+        MAIN.post(() -> {
+            for (Runnable listener : copy) {
+                try {
+                    listener.run();
+                } catch (Exception ignored) {
+                }
             }
-        }
+        });
     }
 }

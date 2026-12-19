@@ -73,8 +73,14 @@ public final class FirmwareDownloadActivity extends Activity {
         setContentView(createContentView());
         List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
         renderList(cached);
-        refresh(cached.isEmpty());
-        loadNodes();
+        if (cached.isEmpty() || !FirmwareRepository.isFresh(this, sourceId, 3 * 60 * 1000L)) {
+            refresh(cached.isEmpty(), false);
+        } else {
+            status("已缓存 " + cached.size() + " 个 · 3 分钟内不重复拉取");
+        }
+        if (!FirmwareRepository.nodesFresh(this, 6 * 60 * 60 * 1000L)) {
+            loadNodes();
+        }
     }
 
     private int dp(float value) {
@@ -94,7 +100,7 @@ public final class FirmwareDownloadActivity extends Activity {
         bar.addView(hintView, new LinearLayout.LayoutParams(0, -2, 1f));
 
         refreshButton = AppUi.button(this, "刷新列表", false);
-        refreshButton.setOnClickListener(view -> refresh(false));
+        refreshButton.setOnClickListener(view -> refresh(false, true));
         bar.addView(refreshButton, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
 
@@ -246,7 +252,7 @@ public final class FirmwareDownloadActivity extends Activity {
                     updateSourceLabel();
                     List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
                     renderList(cached);
-                    refresh(cached.isEmpty());
+                    refresh(cached.isEmpty(), false);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -274,7 +280,7 @@ public final class FirmwareDownloadActivity extends Activity {
                                 .putString(KEY_SOURCE, sourceId).apply();
                         List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
                         renderList(cached);
-                        refresh(cached.isEmpty());
+                        refresh(cached.isEmpty(), false);
                     }
                 });
             } catch (Exception error) {
@@ -603,10 +609,17 @@ public final class FirmwareDownloadActivity extends Activity {
         if (chip != null) chip.setText(text);
     }
 
-    private void refresh(final boolean silent) {
+    private void refresh(final boolean silent, final boolean force) {
         if (loading) return;
-        loading = true;
         final String requestSource = sourceId;
+        if (!force && FirmwareRepository.isFresh(this, requestSource, 3 * 60 * 1000L)) {
+            List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, requestSource);
+            if (!cached.isEmpty()) {
+                status("已缓存 " + cached.size() + " 个 · 3 分钟内不重复拉取，要更新点刷新");
+                return;
+            }
+        }
+        loading = true;
         if (!silent) {
             status("正在拉取 " + FirmwareRepository.source(this, requestSource).label + " 固件列表…");
         } else {

@@ -37,6 +37,7 @@ final class FirmwareRepository {
             "https://fastly.jsdelivr.net/gh/Anmoeny/NinebotLab@main/node_url.xml",
             "https://gcore.jsdelivr.net/gh/Anmoeny/NinebotLab@main/node_url.xml"};
     private static final String KEY_NODES = "nodes_v1";
+    private static final String KEY_NODES_TIME = "nodes_time_v1";
 
     /** 一个下载源：仓库、分支、目录，以及由它们派生出的各类入口地址。 */
     static final class Source {
@@ -105,10 +106,14 @@ final class FirmwareRepository {
     private FirmwareRepository() {
     }
 
-    /** 当前可用的节点：有缓存用缓存，没缓存用兜底。 */
-    static synchronized List<Source> sources(Context context) {
-        if (active == null || active.isEmpty()) active = cachedSources(context);
-        return active;
+    /** 当前可用的节点：UI 线程直接读快照，不做网络、不等锁。 */
+    static List<Source> sources(Context context) {
+        List<Source> snapshot = active;
+        if (snapshot != null && !snapshot.isEmpty()) return snapshot;
+        // 只在首次（或加载失败）时读一次本地缓存，纯 prefs 读，几十微秒
+        List<Source> loaded = cachedSources(context);
+        active = loaded;
+        return loaded;
     }
 
     static List<Source> cachedSources(Context context) {
@@ -116,18 +121,21 @@ final class FirmwareRepository {
         return parsed.isEmpty() ? FALLBACK : parsed;
     }
 
-    /** 联网刷新节点清单；页面切下拉框时用。 */
-    static synchronized List<Source> loadSources(Context context) throws Exception {
+    /** 联网刷新节点清单；页面切下拉框时用。网络不在锁里做，另一个线程读到的仍是旧快照。 */
+    static List<Source> loadSources(Context context) throws Exception {
         Exception failure = null;
         String[] urls = new String[NODES_MIRRORS.length + 1];
         urls[0] = NODES_RAW;
         System.arraycopy(NODES_MIRRORS, 0, urls, 1, NODES_MIRRORS.length);
         for (String url : urls) {
             try {
-                String text = fetch(url, 12000);
+                String text = fetch(url, 6000);
                 List<Source> parsed = parseNodes(text);
                 if (!parsed.isEmpty()) {
-                    prefs(context).edit().putString(KEY_NODES, text).apply();
+                    prefs(context).edit()
+                            .putString(KEY_NODES, text)
+                            .putLong(KEY_NODES_TIME, System.currentTimeMillis())
+                            .apply();
                     active = parsed;
                     return parsed;
                 }
@@ -297,25 +305,66 @@ final class FirmwareRepository {
         return prefs(context).getLong(keyTime(source(context, sourceId).id), 0L);
     }
 
-    /** 启动时先更新节点清单，再把每个节点的索引预热一遍，进下载页就能直接出列表。 */
+    /** 启动预热：只拉节点清单 + 当前选中的那个节点，缓存 5 分钟内有效就不再联网。 */
     static void prefetch(Context context) {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
-            try {
-                loadSources(app);
-            } catch (Exception ignored) {
-            }
-            for (Source source : sources(app)) {
+            List<Source> list = sources(app);
+            if (nodesFresh(app, 6 * 60 * 60 * 1000L)) {
+                // 节点清单半天内不重复拉
+            } else {
                 try {
-                    refresh(app, source.id);
+                    list = loadSources(app);
                 } catch (Exception ignored) {
                 }
+            }
+            if (list.isEmpty()) return;
+            String selected = context.getSharedPreferences("ninebot_lab_download", Context.MODE_PRIVATE)
+                    .getString("source_v1", "");
+            Source target = null;
+            for (Source item : list) {
+                if (item.id.equals(selected)) target = item;
+            }
+            if (target == null) target = list.get(0);
+            if (isFresh(app, target.id, 5 * 60 * 1000L)) return;
+            try {
+                refresh(app, target.id);
+            } catch (Exception ignored) {
             }
         }, "firmware-prefetch").start();
     }
 
-    static synchronized List<Entry> refresh(Context context, String sourceId) throws Exception {
+    /** 正在刷新的节点，避免同一节点被并发拉两遍；别的节点互不阻塞。 */
+    private static final java.util.Set<String> IN_FLIGHT =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 节点清单多久没更新了；和固件索引分开计时。 */
+    static boolean nodesFresh(Context context, long maxAgeMs) {
+        long at = prefs(context).getLong(KEY_NODES_TIME, 0L);
+        return at > 0 && System.currentTimeMillis() - at < maxAgeMs;
+    }
+
+    /** 缓存多新算新鲜：页面静默刷新、启动预热都用它判断要不要真的联网。 */
+    static boolean isFresh(Context context, String sourceId, long maxAgeMs) {
+        long at = cachedAt(context, sourceId);
+        return at > 0 && System.currentTimeMillis() - at < maxAgeMs;
+    }
+
+    static List<Entry> refresh(Context context, String sourceId) throws Exception {
         Source source = source(context, sourceId);
+        if (!IN_FLIGHT.add(source.id)) {
+            // 同一个节点已经在拉了，直接把现有缓存给它，别排队等
+            List<Entry> existing = cached(context, source.id);
+            if (!existing.isEmpty()) return existing;
+        }
+        try {
+            return refreshLocked(context, source);
+        } finally {
+            IN_FLIGHT.remove(source.id);
+        }
+    }
+
+    private static List<Entry> refreshLocked(Context context, Source source) throws Exception {
         Exception failure = null;
         List<Entry> cached = cached(context, source.id);
 
@@ -324,7 +373,7 @@ final class FirmwareRepository {
             try {
                 List<Entry> parsed = parseCdnListing(
                         fetch(CDN_HOSTS[host] + "/gh/" + source.repo + "@" + source.branch + "/"
-                                + source.path, 25000),
+                                + source.path, 10000),
                         source);
                 if (!parsed.isEmpty()) {
                     lastSource = source.label + " · CDN 目录" + (host == 0 ? "" : " #" + host);
@@ -340,7 +389,7 @@ final class FirmwareRepository {
         String sha = resolveHead(context, source);
         if (!sha.isEmpty()) {
             try {
-                List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(sha), 30000), source);
+                List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(sha), 8000), source);
                 if (!parsed.isEmpty()) {
                     lastSource = source.label + " · 清单@" + sha.substring(0, 7);
                     store(context, source, parsed, sha);
@@ -353,7 +402,7 @@ final class FirmwareRepository {
 
         // 3) 退：分支快照（可能落后上游若干次提交）
         try {
-            List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(source.branch), 20000), source);
+            List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(source.branch), 8000), source);
             if (!parsed.isEmpty()) {
                 lastSource = source.label + " · 清单@" + source.branch + "（可能滞后）";
                 storeGuarded(context, source, parsed, sha, cached);
@@ -365,7 +414,7 @@ final class FirmwareRepository {
 
         // 4) 退：GitHub Contents API（未认证常被限流）
         try {
-            List<Entry> parsed = parseGitHub(fetch(source.githubContents(), 20000), source);
+            List<Entry> parsed = parseGitHub(fetch(source.githubContents(), 6000), source);
             if (!parsed.isEmpty()) {
                 lastSource = source.label + " · GitHub API";
                 storeGuarded(context, source, parsed, sha, cached);
@@ -377,7 +426,7 @@ final class FirmwareRepository {
 
         // 5) 退：解析 GitHub 目录页内嵌 JSON（没有 size，显示为 —）
         try {
-            List<Entry> parsed = parseGitHubHtml(fetch(source.githubTree(), 25000), source);
+            List<Entry> parsed = parseGitHubHtml(fetch(source.githubTree(), 6000), source);
             if (!parsed.isEmpty()) {
                 lastSource = source.label + " · GitHub 目录页";
                 storeGuarded(context, source, parsed, sha, cached);
@@ -402,7 +451,7 @@ final class FirmwareRepository {
     private static String resolveHead(Context context, Source source) {
         String cached = prefs(context).getString(keySha(source.id), "");
         try {
-            String feed = fetch(source.atomFeed(), 12000);
+            String feed = fetch(source.atomFeed(), 6000);
             java.util.regex.Matcher matcher =
                     java.util.regex.Pattern.compile("Grit::Commit/([0-9a-f]{40})").matcher(feed);
             if (matcher.find()) {
