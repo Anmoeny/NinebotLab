@@ -322,6 +322,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         LinearLayout header = AppUi.row(this);
         header.setPadding(0, 0, 0, dp(10));
         header.addView(AppUi.label(this, "救砖模式"), new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView tutorial = AppUi.text(this, "使用教程", 11.5f, AppUi.ACCENT);
+        tutorial.setTypeface(AppUi.MEDIUM);
+        tutorial.setPaintFlags(tutorial.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        tutorial.setPadding(dp(8), dp(2), dp(10), dp(2));
+        tutorial.setClickable(true);
+        tutorial.setOnClickListener(view -> showRescueTutorial());
+        header.addView(tutorial);
+
         header.addView(AppUi.mono(this, "AUTO FLASH", 10, AppUi.DIM));
         body.addView(header);
 
@@ -340,6 +349,30 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         body.addView(createRescueDownloadedCard());
         scroll.addView(body);
         return scroll;
+    }
+
+    /** 救砖使用教程：按实机操作顺序写的一版说明。 */
+    private void showRescueTutorial() {
+        String message =
+                "1  打开九号仪控\n"
+                + "2  在「救砖模式」里填设备序列号（14 位，见仪表背面或车架铭牌）\n"
+                + "3  点「选择文件」\n"
+                + "4  选与你车型匹配的 TFT 固件（.bin）\n"
+                + "5  让仪表停在密码界面，别退出这一屏\n"
+                + "6  就在这个密码界面，把手机蓝牙打开\n"
+                + "7  回到 App，点「开始救砖」\n"
+                + "8  车辆开机的同时，快速连按仪表上的绿色配对键\n"
+                + "\n"
+                + "要点：\n"
+                + "· 全程保持车辆通电、手机贴近仪表，写入时不要切后台或锁屏\n"
+                + "· 第 8 步的连按要快，配对窗口只有 60 秒\n"
+                + "· 写入完成后仪表会自动重启；TFT 可中途停止，DIS 只能等它跑完\n"
+                + "· 配件与固件必须对得上，写错会让仪表起不来";
+        new AppDialog.Builder(this)
+                .setTitle("救砖使用教程")
+                .setMessage(message)
+                .setPositiveButton("知道了", null)
+                .show();
     }
 
     private View createRescueHistoryHint() {
