@@ -1385,9 +1385,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
         if (wifiOtaInProgress) {
             wifiStopRequested = true;
+            markOtaStopping();
             tftWifiOtaClient.cancel();
+        } else {
+            markOtaStopping();
+            if (client.isOtaInProgress()) client.abortTftOta();
         }
-        if (client.isOtaInProgress()) client.abortTftOta();
     }
 
     private void executePairing() {
@@ -1913,7 +1916,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void finishTftWithError(String channel, Throwable error) {
-        boolean stopped = userStopRequested;
+        boolean stopped = userStopRequested || VehicleBleClient.isStopped(error);
         userStopRequested = false;
         otaInProgress = false;
         tftStopRequested = false;
@@ -1992,6 +1995,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         long seconds = totalSeconds % 60L;
         if (hours > 0) return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
         return String.format(Locale.US, "%02d:%02d", minutes, seconds);
+    }
+
+    /** 停止请求刚发出时先把进度区改成「正在停止」，避免看着进度条卡死。 */
+    private void markOtaStopping() {
+        if (progressBlock == null) return;
+        progressBlock.setVisibility(View.VISIBLE);
+        progressPercentView.setText("停止");
+        progressDetailView.setTextColor(AppUi.WARN);
+        progressDetailView.setText("已请求停止 · 正在通知仪表退出刷写");
     }
 
     private void finishOtaProgress(boolean success, String detail) {
@@ -2159,14 +2171,24 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             identity = null;
             pairingInProgress = false;
             tftStopRequested = false;
-            if (rescueActive && !otaInProgress) {
+            boolean stoppedByUser = userStopRequested;
+            userStopRequested = false;
+            wifiStopRequested = false;
+            if (stoppedByUser) {
+                rescueActive = false;
+            } else if (rescueActive && !otaInProgress) {
                 rescueActive = false;
                 status("救砖已中断：" + reason);
             }
             updateConnectionUi(false);
-            if (!wasWifi) status(reason);
             log("[LINK] closed " + reason);
-            if (progressBlock != null && !wasWifi) progressBlock.setVisibility(View.GONE);
+            if (stoppedByUser) {
+                finishOtaProgress(false, "已按要求停止 · 已通知仪表退出刷写");
+                status("写入已停止 · 仪表需重新刷入完整固件");
+            } else {
+                if (!wasWifi) status(reason);
+                if (progressBlock != null && !wasWifi) progressBlock.setVisibility(View.GONE);
+            }
         });
     }
 

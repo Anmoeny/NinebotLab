@@ -35,11 +35,23 @@ final class TftWifiOtaClient {
     static final int TCP_PORT = 16868;
 
     private volatile Socket activeSocket;
+    private volatile OutputStream activeOut;
     private volatile boolean cancelled;
 
     /** 中止 Wi-Fi 写入：关闭 TCP，传输线程随即抛错退出。 */
     void cancel() {
         cancelled = true;
+        // 断开之前先补一条 IAP RESET，让仪表自己退出刷写画面
+        OutputStream out = activeOut;
+        if (out != null) {
+            try {
+                writeFrame(out, CMD_IAP_RESET, 0, new byte[0]);
+                out.flush();
+                Thread.sleep(150);
+            } catch (Exception ignored) {
+            }
+        }
+        activeOut = null;
         Socket socket = activeSocket;
         activeSocket = null;
         if (socket != null) {
@@ -176,6 +188,7 @@ final class TftWifiOtaClient {
 
             InputStream in = new BufferedInputStream(socket.getInputStream(), 4096);
             OutputStream out = new BufferedOutputStream(socket.getOutputStream(), 32768);
+            activeOut = out;
 
             // 1. IAP_BEGIN (cmd=0x07, payload = u32_le(size) + md5[16])
             byte[] firmwareMd5 = MessageDigest.getInstance("MD5").digest(firmware);
@@ -293,6 +306,7 @@ final class TftWifiOtaClient {
             listener.onProgress(100, packetCount, packetCount);
             listener.onStage("TFT Wi-Fi 高速 OTA 完成，等待仪表自动重启刷写");
         } finally {
+            activeOut = null;
             activeSocket = null;
             if (socket != null) {
                 try {

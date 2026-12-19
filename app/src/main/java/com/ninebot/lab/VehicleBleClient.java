@@ -870,10 +870,20 @@ final class VehicleBleClient {
                 runDisOta(firmware, otaListener);
                 result.complete(null);
             } catch (Throwable error) {
-                result.completeExceptionally(error);
+                if (otaAbortRequested) {
+                    // 停止不是简单掐断：给仪表补一条 IAP RESET，否则它一直停在刷写画面
+                    try {
+                        sendBoardIapNoWait(TFT_BOARD_ID, CMD_IAP_RESET, 0, new byte[0]);
+                    } catch (Throwable ignored) {
+                    }
+                    result.completeExceptionally(new Stopped());
+                } else {
+                    result.completeExceptionally(error);
+                }
             } finally {
                 restoreBalancedConnectionPriority();
                 otaInProgress = false;
+                otaAbortRequested = false;
             }
         }, "mzmix-dis-ota");
         thread.setDaemon(true);
@@ -904,10 +914,20 @@ final class VehicleBleClient {
                 runTftOta(firmware, otaListener);
                 result.complete(null);
             } catch (Throwable error) {
-                result.completeExceptionally(error);
+                if (otaAbortRequested) {
+                    // 停止不是简单掐断：给仪表补一条 IAP RESET，否则它一直停在刷写画面
+                    try {
+                        sendBoardIapNoWait(TFT_BOARD_ID, CMD_IAP_RESET, 0, new byte[0]);
+                    } catch (Throwable ignored) {
+                    }
+                    result.completeExceptionally(new Stopped());
+                } else {
+                    result.completeExceptionally(error);
+                }
             } finally {
                 restoreBalancedConnectionPriority();
                 otaInProgress = false;
+                otaAbortRequested = false;
             }
         }, "mzmix-tft-ota");
         thread.setDaemon(true);
@@ -916,8 +936,20 @@ final class VehicleBleClient {
     }
 
     /** 仅在 TFT 写入时生效：下一个分包边界安全退出。 */
+    /** 用户主动停止：先置位，写线程退出前会补发 IAP RESET，让仪表退出刷写画面。 */
     void abortTftOta() {
         if (otaInProgress) otaAbortRequested = true;
+    }
+
+    /** 用户主动停止时抛的标记异常，便于上层区分「停止」和「失败」。 */
+    static final class Stopped extends Exception {
+        Stopped() {
+            super("已按要求停止");
+        }
+    }
+
+    static boolean isStopped(Throwable error) {
+        return error instanceof Stopped;
     }
 
     private void checkTftAbort() {
