@@ -61,6 +61,7 @@ app/src/main/java/com/ninebot/lab/
   PairedDeviceStore     已配对设备
   RunLog                全局日志缓冲
   LabScrollView         固定高度列表框
+firmware/               按车型归档的本地固件（不进 App 包，只做备份）
 app/src/main/assets/
   readme.md             本文档
   changelog.md          版本更新日志
