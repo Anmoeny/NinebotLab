@@ -143,6 +143,7 @@ final class VehicleBleClient {
 
     synchronized void connect(BluetoothDevice device, String advertisedName) {
         disconnect("正在重新建立车辆连接", new IllegalStateException("Bluetooth connection replaced"), false);
+        RawBleLog.start(context);
         receiveBuffer.reset();
         counter = 2;
         highestReceived = -1;
@@ -1439,6 +1440,7 @@ final class VehicleBleClient {
     }
 
     private synchronized void disconnect(String reason, Throwable error, boolean notifyListener) {
+        RawBleLog.end(context);
         authenticated = false;
         otaInProgress = false;
         clearWriteInProgress();
@@ -1849,6 +1851,9 @@ final class VehicleBleClient {
     }
 
     private void handleNotification(byte[] value) {
+        if (value != null && value.length > 0 && AdvancedOptions.rawBle(context)) {
+            RawBleLog.append(context, stamp() + " RX " + rawHex(value));
+        }
         try {
             for (byte[] wire : receiveBuffer.append(value)) dispatchFrame(wire);
         } catch (Exception exception) {
@@ -2139,6 +2144,23 @@ final class VehicleBleClient {
             offset += value.length;
         }
         return result;
+    }
+
+    private static String stamp() {
+        return new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    /** 原始包转十六进制；只给日志看，每包最多 64 字节，超出部分标省略。 */
+    private static String rawHex(byte[] data) {
+        int limit = Math.min(data.length, 64);
+        StringBuilder builder = new StringBuilder(limit * 3 + 16);
+        for (int index = 0; index < limit; index++) {
+            if (index > 0) builder.append(' ');
+            builder.append(String.format(Locale.US, "%02X", data[index] & 0xFF));
+        }
+        if (data.length > limit) builder.append(" … (").append(data.length).append("B)");
+        return builder.toString();
     }
 
     private static byte[] hex(String value) {

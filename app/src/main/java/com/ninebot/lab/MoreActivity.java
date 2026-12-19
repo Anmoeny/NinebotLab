@@ -54,6 +54,10 @@ public final class MoreActivity extends Activity {
                 "内置表 + 本地表 · 加入 / 移除车型",
                 ModelFilterActivity.class));
         card.addView(dividerRow());
+        card.addView(navRow("settings", "高级设置",
+                "原始 BLE 抓包 · 诊断开关",
+                AdvancedSettingsActivity.class));
+        card.addView(dividerRow());
         View aboutRow = navRow("info", "关于",
                 "版本信息 · README · 检查更新",
                 AboutActivity.class, UpdateChecker.hasBadge(this));

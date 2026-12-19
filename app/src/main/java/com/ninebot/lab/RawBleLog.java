@@ -1,0 +1,151 @@
+package com.ninebot.lab;
+
+import android.content.Context;
+
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.OutputStreamWriter;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 原始 BLE 抓包：不往运行日志界面里刷，而是按会话攒进 data/ble_logs。
+ * 会话结束（断开连接/退出应用）时才落成 .log，最多保留 {@link #MAX_FILES} 份。
+ */
+final class RawBleLog {
+    private static final String DIR = "ble_logs";
+    private static final int MAX_FILES = 10;
+    private static final long MAX_BYTES = 4L * 1024 * 1024;
+
+    private static BufferedWriter writer;
+    private static File pending;
+    private static long written;
+    private static int lines;
+
+    private RawBleLog() {
+    }
+
+    static File dir(Context context) {
+        File dir = new File(context.getApplicationContext().getFilesDir(), DIR);
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /** 会话开始：开关关着就什么都不做。 */
+    static synchronized void start(Context context) {
+        end(context);
+        if (context == null || !AdvancedOptions.rawBle(context)) return;
+        try {
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            pending = new File(dir(context), "pending-" + stamp + ".log");
+            writer = new BufferedWriter(new OutputStreamWriter(
+                    new FileOutputStream(pending, true), StandardCharsets.UTF_8));
+            written = 0;
+            lines = 0;
+        } catch (Exception error) {
+            closeQuietly();
+            pending = null;
+        }
+    }
+
+    /** 收到一帧就调一次；这里只进缓冲，界面不动。 */
+    static synchronized void append(Context context, String line) {
+        if (writer == null || pending == null || line == null) return;
+        if (written > MAX_BYTES) return;
+        try {
+            writer.write(line);
+            writer.newLine();
+            written += line.length() + 1;
+            lines++;
+            if (lines % 40 == 0) writer.flush();
+        } catch (Exception error) {
+            closeQuietly();
+        }
+    }
+
+    /** 会话结束：有内容才落盘，空会话直接丢掉。 */
+    static synchronized void end(Context context) {
+        if (writer == null) {
+            pending = null;
+            return;
+        }
+        try {
+            writer.flush();
+        } catch (Exception ignored) {
+        }
+        closeQuietly();
+        File temp = pending;
+        pending = null;
+        if (temp == null) return;
+        try {
+            if (lines <= 0 || !temp.isFile() || temp.length() == 0) {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                return;
+            }
+            String name = temp.getName().replace("pending-", "ble-");
+            File target = new File(temp.getParentFile(), name);
+            if (!temp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                return;
+            }
+            if (context != null) prune(context);
+        } catch (Exception ignored) {
+        }
+    }
+
+    static boolean hasSession() {
+        return writer != null;
+    }
+
+    static List<File> files(Context context) {
+        List<File> list = new ArrayList<>();
+        File[] all = dir(context).listFiles();
+        if (all == null) return list;
+        for (File file : all) {
+            if (file.isFile() && file.getName().startsWith("ble-")) list.add(file);
+        }
+        list.sort(new Comparator<File>() {
+            @Override public int compare(File left, File right) {
+                return Long.compare(right.lastModified(), left.lastModified());
+            }
+        });
+        return list;
+    }
+
+    static int count(Context context) {
+        return files(context).size();
+    }
+
+    private static void prune(Context context) {
+        File[] all = dir(context).listFiles();
+        if (all == null) return;
+        List<File> sorted = new ArrayList<>(Arrays.asList(all));
+        sorted.sort(new Comparator<File>() {
+            @Override public int compare(File left, File right) {
+                return Long.compare(right.lastModified(), left.lastModified());
+            }
+        });
+        for (int index = MAX_FILES; index < sorted.size(); index++) {
+            //noinspection ResultOfMethodCallIgnored
+            sorted.get(index).delete();
+        }
+    }
+
+    private static void closeQuietly() {
+        if (writer == null) return;
+        try {
+            writer.close();
+        } catch (Exception ignored) {
+        }
+        writer = null;
+    }
+}

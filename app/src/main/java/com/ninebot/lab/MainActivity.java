@@ -1311,7 +1311,45 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             status("车辆已认证，可直接写入。");
             return;
         }
+        if (trySavedKey(identity)) return;
         executePairing();
+    }
+
+    /** 车架号：身份里的 SN 优先，其次连接时记下的那个。 */
+    private String keySerial() {
+        if (identity != null && identity.serial != null && !identity.serial.isEmpty()) return identity.serial;
+        return connectedSerial;
+    }
+
+    /**
+     * 本机存了这台车的密钥就先走免按键认证；没存、车辆没记住我们、
+     * 或者认证失败，都返回 false 交给按键配对，绝不把用户卡死在这一步。
+     */
+    private boolean trySavedKey(VehicleBleClient.Identity value) {
+        String serial = value == null ? null : value.serial;
+        if (serial == null || serial.isEmpty()) return false;
+        if (!value.savedKey) {
+            log("[PAIR] 车辆未记住本机密钥，走按键配对");
+            return false;
+        }
+        final byte[] saved = PairKeyStore.load(this, serial);
+        if (saved == null) return false;
+        pairingInProgress = true;
+        updateConnectionUi(false);
+        status("发现已保存的密钥 · 正在免按键认证…");
+        log("[PAIR] use saved key sn=" + serial);
+        client.login(value, saved).whenComplete((unused, error) -> runOnUiThread(() -> {
+            if (error == null) return; // 成功由 onAuthenticated 收尾
+            pairingInProgress = false;
+            status("密钥认证失败 · 改为按键配对");
+            log("[PAIR] saved key rejected: " + safeMessage(error));
+            if (rescueActive) {
+                beginRescuePairing();
+            } else {
+                executePairing();
+            }
+        }));
+        return true;
     }
 
     /** 序列号优先：广播名可能被截断，车辆上报的 SN 更可靠。 */
@@ -1353,12 +1391,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             requestPermissions(blePermissions(), REQ_BLE_PERMISSIONS);
             return;
         }
+        if (!bluetoothReady()) {
+            switchToRescue();
+            updateConnectionUi(client.isAuthenticated());
+            return;
+        }
         rescueSn = sn;
         prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
         rescueActive = true;
         log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
                 + " size=" + firmware.length);
         updateConnectionUi(client.isAuthenticated());
+        armStallWatchdog();
 
         if (connectedAddress != null && sn.equals(connectedSerial)) {
             if (client.isAuthenticated()) {
@@ -1420,6 +1464,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 abortRescue("配对失败：" + safeMessage(error));
                 return;
             }
+            PairKeyStore.save(this, keySerial(), key16);
+            log("[RESCUE] key saved for " + keySerial());
             updateConnectionUi(true);
         }));
     }
@@ -1489,8 +1535,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 updateConnectionUi(client.isAuthenticated());
                 return;
             }
+            PairKeyStore.save(this, keySerial(), key16);
+            log("[PAIR] key saved for " + keySerial());
             updateConnectionUi(true);
-            status("配对成功 · 已认证，可写入固件");
+            status("配对成功 · 密钥已记录，下次连这台车免按键");
         }));
     }
 
@@ -1621,6 +1669,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void startWrite(boolean tft, boolean preferWifi) {
+        if (!bluetoothReady()) {
+            updateConnectionUi(client.isAuthenticated());
+            return;
+        }
+        if (!client.isAuthenticated()) {
+            status("还没通过配对认证，先配对再写入。");
+            updateConnectionUi(false);
+            return;
+        }
         otaInProgress = true;
         updateConnectionUi(true);
         if (tft) {
@@ -1632,6 +1689,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         } else {
             startDisOta(disFirmware, disFileName);
         }
+        armStallWatchdog();
     }
 
     private void startDisOta(byte[] firmware, String fileName) {
@@ -2219,6 +2277,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     return;
                 }
                 status("已识别 " + value.serial + " · 正在自动配对…");
+                if (trySavedKey(value)) return;
                 beginRescuePairing();
                 return;
             }
@@ -2226,6 +2285,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 status("已读取车辆身份，等待按键确认…");
                 return;
             }
+            if (trySavedKey(value)) return;
             status("开始配对 · 请在 60 秒内按下车辆按键");
             executePairing();
         });
@@ -2360,6 +2420,45 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 .show();
     }
 
+    /** 系统蓝牙是否可用；不可用就提示，不把界面卡进「进行中」。 */
+    private boolean bluetoothReady() {
+        android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            status("请先打开系统蓝牙。");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 兜底：写入/救砖状态点亮后 1.5 秒，如果既没有链路也没有真正的传输在跑，
+     * 就把按钮状态放回来，避免一直灰着。
+     */
+    private void armStallWatchdog() {
+        handler.removeCallbacks(stallWatchdog);
+        handler.postDelayed(stallWatchdog, 1500);
+    }
+
+    private final Runnable stallWatchdog = () -> {
+        if (client == null) return;
+        if (pairingInProgress || scanning) return;
+        if (client.isOtaInProgress() || wifiOtaInProgress) return;
+        if (client.isAuthenticated()) return;
+        boolean changed = false;
+        if (otaInProgress) {
+            otaInProgress = false;
+            changed = true;
+        }
+        if (rescueActive) {
+            rescueActive = false;
+            changed = true;
+        }
+        if (!changed) return;
+        updateConnectionUi(false);
+        status("没连上车辆，已恢复可操作状态");
+        log("[STATE] 1.5s 未建立链路，写入/救砖状态已复位");
+    };
+
     private boolean hasBlePermissions() {
         for (String permission : blePermissions()) {
             if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return false;
@@ -2480,6 +2579,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override protected void onDestroy() {
         FirstRunGate.dismiss();
+        RawBleLog.end(this);
         handler.removeCallbacksAndMessages(null);
         if (scanning && scanner != null) {
             try {

@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.List;
 
 /**
  * 只读的 APK 分发 provider：项目不带 AndroidX，用不上 androidx 的 FileProvider，
@@ -22,7 +23,25 @@ public final class ApkFileProvider extends ContentProvider {
         return Uri.parse("content://" + AUTHORITY + "/" + Uri.encode(apk.getName()));
     }
 
+    /** 导出目录（cache/export），用来把日志包丢给系统分享。 */
+    static File exportDir(Context context) {
+        File dir = new File(context.getCacheDir(), "export");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /** content://…/share/<文件名>：分享导出文件用。 */
+    static Uri shareUri(Context context, File file) {
+        return Uri.parse("content://" + AUTHORITY + "/share/" + Uri.encode(file.getName()));
+    }
+
     private File resolve(Uri uri) {
+        List<String> segments = uri.getPathSegments();
+        if (segments.size() == 2 && "share".equals(segments.get(0))) {
+            String name = segments.get(1);
+            if (name == null || name.contains("..")) return null;
+            return new File(exportDir(getContext()), name);
+        }
         String name = uri.getLastPathSegment();
         if (name == null) return null;
         if (name.contains("/") || name.contains("..")) return null;
@@ -40,6 +59,12 @@ public final class ApkFileProvider extends ContentProvider {
     }
 
     @Override public String getType(Uri uri) {
+        String name = uri.getLastPathSegment();
+        if (name != null) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".zip")) return "application/zip";
+            if (lower.endsWith(".log") || lower.endsWith(".txt")) return "text/plain";
+        }
         return "application/vnd.android.package-archive";
     }
 
