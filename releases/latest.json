@@ -1,9 +1,8 @@
 {
-  "version": "1.5.24",
-  "tag": "v1.5.24",
-  "notes": "- 救砖模式顶部新增「使用教程」，高亮下划线，点开是八步实机操作说明\n- 含配对窗口、写入过程、配件匹配等要点提示",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.24/NinebotLab-1.5.24-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.24-debug.apk",
-  "apk_name": "NinebotLab-1.5.24-debug.apk",
-  "apk_size": 195307
+  "version": "1.5.25",
+  "version_code": 34,
+  "notes": "固件下载支持切换下载源（原仓库 / 我的仓库）与按体积分类（全部 / DIS <1MB / TFT ≥1MB）",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.25/NinebotLab-1.5.25-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.25-debug.apk",
+  "apk_size": 199175
 }

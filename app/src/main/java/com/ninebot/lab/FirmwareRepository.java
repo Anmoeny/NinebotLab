@@ -11,6 +11,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,55 +20,121 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Index and download the firmware files that live in the upstream repo's
- * {@code app/src/main/assets} folder, and keep them under app data.
+ * 固件索引与下载。支持两个下载源：
+ * <ul>
+ *   <li>{@link #SRC_UPSTREAM} 上游 {@code EVWD1337/NinebotDebug} 的 {@code app/src/main/assets/}</li>
+ *   <li>{@link #SRC_MINE} 自己的 {@code Anmoeny/NinebotLab} 的 {@code firmware/}</li>
+ * </ul>
+ * 两个源各用一套索引缓存，下载地址按源拼；文件统一落在 data/firmware。
  */
 final class FirmwareRepository {
+    static final String SRC_UPSTREAM = "upstream";
+    static final String SRC_MINE = "mine";
+
     private static final String PREFS = "ninebot_lab_firmware_index";
-    private static final String KEY_LIST = "list_v1";
-    private static final String KEY_TIME = "time_v1";
-    private static final String ASSET_TAG = "/app/src/main/assets/";
-    private static final String REPO = "EVWD1337/NinebotDebug";
-    private static final String ATOM_FEED =
-            "https://github.com/EVWD1337/NinebotDebug/commits/main.atom";
-    private static final String JSDELIVR_INDEX =
-            "https://data.jsdelivr.com/v1/package/gh/EVWD1337/NinebotDebug@main/flat";
+    private static final String USER_AGENT = "NinebotLab/1.5";
+
+    /** 一个下载源：仓库、目录、以及由它们派生出的各类入口地址。 */
+    static final class Source {
+        final String id;
+        final String label;
+        final String repo;
+        /** 目录，带首尾斜杠，例如 {@code app/src/main/assets/}。 */
+        final String path;
+
+        Source(String id, String label, String repo, String path) {
+            this.id = id;
+            this.label = label;
+            this.repo = repo;
+            this.path = path;
+        }
+
+        String hint() {
+            return repo + " · " + path.replaceAll("/$", "");
+        }
+
+        String atomFeed() {
+            return "https://github.com/" + repo + "/commits/main.atom";
+        }
+
+        String flatIndex(String tag) {
+            return "https://data.jsdelivr.com/v1/package/gh/" + repo + "@" + tag + "/flat";
+        }
+
+        String githubContents() {
+            return "https://api.github.com/repos/" + repo + "/contents/" + path;
+        }
+
+        String githubTree() {
+            return "https://github.com/" + repo + "/tree/main/" + path;
+        }
+
+        String rawFile(String name) {
+            return "https://raw.githubusercontent.com/" + repo + "/main/" + path + encode(name);
+        }
+    }
+
     private static final String[] CDN_HOSTS = {
             "https://cdn.jsdelivr.net",
             "https://fastly.jsdelivr.net",
             "https://gcore.jsdelivr.net",
             "https://testingcf.jsdelivr.net"};
-    private static final String GITHUB_TREE_HTML =
-            "https://github.com/EVWD1337/NinebotDebug/tree/main/app/src/main/assets";
-    private static final String GITHUB_INDEX =
-            "https://api.github.com/repos/EVWD1337/NinebotDebug/contents/app/src/main/assets";
-    private static final String JSDELIVR_FILE =
-            "https://cdn.jsdelivr.net/gh/EVWD1337/NinebotDebug@main/app/src/main/assets/";
-    private static final String RAW_FILE =
-            "https://raw.githubusercontent.com/EVWD1337/NinebotDebug/main/app/src/main/assets/";
-    private static final String USER_AGENT = "NinebotLab/1.5";
-    private static final String KEY_SHA = "sha_v1";
 
-    /** 最近一次解析到的 main 提交号；用它取索引可绕开 CDN 对 @main 的陈旧快照。 */
-    private static volatile String resolvedSha = "";
+    private static final Source UPSTREAM = new Source(
+            SRC_UPSTREAM, "原仓库", "EVWD1337/NinebotDebug", "app/src/main/assets/");
+    private static final Source MINE = new Source(
+            SRC_MINE, "我的仓库", "Anmoeny/NinebotLab", "firmware/");
+
+    private static final List<Source> SOURCES;
+
+    static {
+        List<Source> list = new ArrayList<>();
+        list.add(UPSTREAM);
+        list.add(MINE);
+        SOURCES = Collections.unmodifiableList(list);
+    }
+
+    /** 最近一次成功刷新用的来源，页面用来显示诊断信息。 */
+    static volatile String lastSource = "";
 
     private FirmwareRepository() {
     }
 
-    static final class Entry {
-        final String name;
-        final long size;
-        /** 上游给的展示文本（如 427.76 KB）；没有精确字节时用它。 */
-        final String label;
+    static List<Source> sources() {
+        return SOURCES;
+    }
 
-        Entry(String name, long size) {
-            this(name, size, "");
+    static Source source(String id) {
+        for (Source item : SOURCES) {
+            if (item.id.equals(id)) return item;
+        }
+        return UPSTREAM;
+    }
+
+    static final class Entry {
+        final Source source;
+        final String name;
+        /** 精确字节数；只有清单接口给得出来，0 表示未知。 */
+        final long size;
+        /** 上游给的展示文本（如 427.76 KB）。 */
+        final String label;
+        /** 从展示文本折算的近似字节数，只用于分类，不参与下载校验。 */
+        final long approx;
+
+        Entry(Source source, String name, long size) {
+            this(source, name, size, "", 0L);
         }
 
-        Entry(String name, long size, String label) {
+        Entry(Source source, String name, long size, String label) {
+            this(source, name, size, label, 0L);
+        }
+
+        Entry(Source source, String name, long size, String label, long approx) {
+            this.source = source;
             this.name = name;
             this.size = size;
             this.label = label == null ? "" : label;
+            this.approx = approx;
         }
 
         String displaySize() {
@@ -75,8 +142,13 @@ final class FirmwareRepository {
             return this.label.isEmpty() ? "—" : this.label;
         }
 
+        /** 分类用的体积：优先精确值，其次文本折算值。 */
+        long classifySize() {
+            return this.size > 0 ? this.size : this.approx;
+        }
+
         String primaryUrl() {
-            return cdnUrl(0, versionTag());
+            return cdnUrl(0, versionTag(this.source));
         }
 
         String branchUrl() {
@@ -84,11 +156,12 @@ final class FirmwareRepository {
         }
 
         String fallbackUrl() {
-            return RAW_FILE + encode(this.name);
+            return this.source.rawFile(this.name);
         }
 
         String cdnUrl(int hostIndex, String tag) {
-            return CDN_HOSTS[hostIndex] + "/gh/" + REPO + "@" + tag + ASSET_TAG + encode(this.name);
+            return CDN_HOSTS[hostIndex] + "/gh/" + this.source.repo + "@" + tag
+                    + "/" + this.source.path + encode(this.name);
         }
     }
 
@@ -114,10 +187,27 @@ final class FirmwareRepository {
         return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    private static String keyList(String sourceId) {
+        return "list_v2_" + sourceId;
+    }
+
+    private static String keyTime(String sourceId) {
+        return "time_v2_" + sourceId;
+    }
+
+    private static String keySha(String sourceId) {
+        return "sha_v2_" + sourceId;
+    }
+
     static List<Entry> cached(Context context) {
+        return cached(context, SRC_UPSTREAM);
+    }
+
+    static List<Entry> cached(Context context, String sourceId) {
+        Source source = source(sourceId);
         List<Entry> list = new ArrayList<>();
         try {
-            String raw = prefs(context).getString(KEY_LIST, "");
+            String raw = prefs(context).getString(keyList(source.id), "");
             if (raw == null || raw.isEmpty()) return list;
             JSONArray array = new JSONArray(raw);
             for (int i = 0; i < array.length(); i++) {
@@ -125,7 +215,7 @@ final class FirmwareRepository {
                 if (item == null) continue;
                 String name = item.optString("n");
                 if (name.isEmpty()) continue;
-                list.add(new Entry(name, item.optLong("s"), item.optString("l")));
+                list.add(new Entry(source, name, item.optLong("s"), item.optString("l")));
             }
         } catch (Exception ignored) {
         }
@@ -133,34 +223,44 @@ final class FirmwareRepository {
     }
 
     static long cachedAt(Context context) {
-        return prefs(context).getLong(KEY_TIME, 0L);
+        return cachedAt(context, SRC_UPSTREAM);
     }
 
+    static long cachedAt(Context context, String sourceId) {
+        return prefs(context).getLong(keyTime(source(sourceId).id), 0L);
+    }
+
+    /** 启动时预热两个源的索引，进下载页就能直接出列表。 */
     static void prefetch(Context context) {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
-            try {
-                refresh(app);
-            } catch (Exception ignored) {
+            for (Source source : SOURCES) {
+                try {
+                    refresh(app, source.id);
+                } catch (Exception ignored) {
+                }
             }
         }, "firmware-prefetch").start();
     }
 
-    /** 最近一次成功刷新用的来源，页面用来显示诊断信息。 */
-    static volatile String lastSource = "";
-
     static synchronized List<Entry> refresh(Context context) throws Exception {
+        return refresh(context, SRC_UPSTREAM);
+    }
+
+    static synchronized List<Entry> refresh(Context context, String sourceId) throws Exception {
+        Source source = source(sourceId);
         Exception failure = null;
-        List<Entry> cached = cached(context);
+        List<Entry> cached = cached(context, source.id);
 
         // 1) CDN 目录页：跟着 @main 的实时文件走，不会像 data API 那样缓存分支快照；逐个镜像试
         for (int host = 0; host < CDN_HOSTS.length; host++) {
             try {
                 List<Entry> parsed = parseCdnListing(
-                        fetch(CDN_HOSTS[host] + "/gh/" + REPO + "@main" + ASSET_TAG, 25000));
+                        fetch(CDN_HOSTS[host] + "/gh/" + source.repo + "@main/" + source.path, 25000),
+                        source);
                 if (!parsed.isEmpty()) {
-                    lastSource = "CDN 目录" + (host == 0 ? "" : " #" + host);
-                    store(context, parsed, "");
+                    lastSource = source.label + " · CDN 目录" + (host == 0 ? "" : " #" + host);
+                    store(context, source, parsed, "");
                     return parsed;
                 }
             } catch (Exception error) {
@@ -169,13 +269,13 @@ final class FirmwareRepository {
         }
 
         // 2) 按 main 的最新提交号要清单（data API 的分支快照会陈旧，按提交号才是即时的）
-        String sha = resolveHead(context);
+        String sha = resolveHead(context, source);
         if (!sha.isEmpty()) {
             try {
-                List<Entry> parsed = parseJsDelivr(fetch(jsDelivrIndex(sha), 30000));
+                List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex(sha), 30000), source);
                 if (!parsed.isEmpty()) {
-                    lastSource = "清单@" + sha.substring(0, 7);
-                    store(context, parsed, sha);
+                    lastSource = source.label + " · 清单@" + sha.substring(0, 7);
+                    store(context, source, parsed, sha);
                     return parsed;
                 }
             } catch (Exception error) {
@@ -183,36 +283,36 @@ final class FirmwareRepository {
             }
         }
 
-        // 2) 退：分支快照（可能落后上游若干次提交）
+        // 3) 退：分支快照（可能落后上游若干次提交）
         try {
-            List<Entry> parsed = parseJsDelivr(fetch(JSDELIVR_INDEX, 20000));
+            List<Entry> parsed = parseJsDelivr(fetch(source.flatIndex("main"), 20000), source);
             if (!parsed.isEmpty()) {
-                lastSource = "清单@main（可能滞后）";
-                storeGuarded(context, parsed, sha, cached);
+                lastSource = source.label + " · 清单@main（可能滞后）";
+                storeGuarded(context, source, parsed, sha, cached);
                 return parsed;
             }
         } catch (Exception error) {
             if (failure == null) failure = error;
         }
 
-        // 3) 退：GitHub Contents API（未认证常被限流）
+        // 4) 退：GitHub Contents API（未认证常被限流）
         try {
-            List<Entry> parsed = parseGitHub(fetch(GITHUB_INDEX, 20000));
+            List<Entry> parsed = parseGitHub(fetch(source.githubContents(), 20000), source);
             if (!parsed.isEmpty()) {
-                lastSource = "GitHub API";
-                storeGuarded(context, parsed, sha, cached);
+                lastSource = source.label + " · GitHub API";
+                storeGuarded(context, source, parsed, sha, cached);
                 return parsed;
             }
         } catch (Exception error) {
             if (failure == null) failure = error;
         }
 
-        // 4) 退：解析 GitHub 目录页内嵌 JSON（没有 size，显示为 —）
+        // 5) 退：解析 GitHub 目录页内嵌 JSON（没有 size，显示为 —）
         try {
-            List<Entry> parsed = parseGitHubHtml(fetch(GITHUB_TREE_HTML, 25000));
+            List<Entry> parsed = parseGitHubHtml(fetch(source.githubTree(), 25000), source);
             if (!parsed.isEmpty()) {
-                lastSource = "GitHub 目录页";
-                storeGuarded(context, parsed, sha, cached);
+                lastSource = source.label + " · GitHub 目录页";
+                storeGuarded(context, source, parsed, sha, cached);
                 return parsed;
             }
         } catch (Exception error) {
@@ -223,42 +323,49 @@ final class FirmwareRepository {
         throw new Exception("远端没有可用的 .bin 固件");
     }
 
-    private static String jsDelivrIndex(String sha) {
-        return "https://data.jsdelivr.com/v1/package/gh/" + REPO + "@" + sha + "/flat";
-    }
+    /** 每个源各自记住解析到的 main 提交号。 */
+    private static volatile String resolvedShaUpstream = "";
+    private static volatile String resolvedShaMine = "";
 
-    private static String versionTag() {
-        String sha = resolvedSha;
+    private static String versionTag(Source source) {
+        String sha = SRC_MINE.equals(source.id) ? resolvedShaMine : resolvedShaUpstream;
         return sha == null || sha.isEmpty() ? "main" : sha;
     }
 
-    private static String resolveHead(Context context) {
-        String cached = prefs(context).getString(KEY_SHA, "");
+    private static String resolveHead(Context context, Source source) {
+        boolean mine = SRC_MINE.equals(source.id);
+        String cached = prefs(context).getString(keySha(source.id), "");
         try {
-            String feed = fetch(ATOM_FEED, 12000);
+            String feed = fetch(source.atomFeed(), 12000);
             java.util.regex.Matcher matcher =
                     java.util.regex.Pattern.compile("Grit::Commit/([0-9a-f]{40})").matcher(feed);
             if (matcher.find()) {
-                resolvedSha = matcher.group(1);
-                prefs(context).edit().putString(KEY_SHA, resolvedSha).apply();
-                return resolvedSha;
+                String sha = matcher.group(1);
+                if (mine) resolvedShaMine = sha;
+                else resolvedShaUpstream = sha;
+                prefs(context).edit().putString(keySha(source.id), sha).apply();
+                return sha;
             }
         } catch (Exception ignored) {
         }
-        if (cached != null && !cached.isEmpty()) resolvedSha = cached;
-        return resolvedSha == null ? "" : resolvedSha;
+        if (cached != null && !cached.isEmpty()) {
+            if (mine) resolvedShaMine = cached;
+            else resolvedShaUpstream = cached;
+        }
+        return cached == null ? "" : cached;
     }
 
     /** 较弱来源的清单如果比缓存还少，说明它落后了，宁可保留缓存。 */
-    private static void storeGuarded(Context context, List<Entry> list, String sha, List<Entry> cached)
-            throws Exception {
+    private static void storeGuarded(Context context, Source source, List<Entry> list, String sha,
+                                     List<Entry> cached) throws Exception {
         if (cached != null && !cached.isEmpty() && list.size() < cached.size()) {
             throw new Exception("该来源只有 " + list.size() + " 项，少于缓存 " + cached.size() + " 项");
         }
-        store(context, list, sha);
+        store(context, source, list, sha);
     }
 
-    private static void store(Context context, List<Entry> list, String sha) throws Exception {
+    private static void store(Context context, Source source, List<Entry> list, String sha)
+            throws Exception {
         JSONArray array = new JSONArray();
         for (Entry entry : list) {
             JSONObject item = new JSONObject();
@@ -268,31 +375,31 @@ final class FirmwareRepository {
             array.put(item);
         }
         SharedPreferences.Editor editor = prefs(context).edit()
-                .putString(KEY_LIST, array.toString())
-                .putLong(KEY_TIME, System.currentTimeMillis());
-        if (sha != null && !sha.isEmpty()) editor.putString(KEY_SHA, sha);
+                .putString(keyList(source.id), array.toString())
+                .putLong(keyTime(source.id), System.currentTimeMillis());
+        if (sha != null && !sha.isEmpty()) editor.putString(keySha(source.id), sha);
         editor.apply();
     }
 
-    private static List<Entry> parseJsDelivr(String json) throws Exception {
+    private static List<Entry> parseJsDelivr(String json, Source source) throws Exception {
         JSONArray files = new JSONObject(json).optJSONArray("files");
         List<Entry> list = new ArrayList<>();
         if (files == null) return list;
+        String prefix = "/" + source.path;
         for (int i = 0; i < files.length(); i++) {
             JSONObject item = files.optJSONObject(i);
             if (item == null) continue;
             String path = item.optString("name");
-            int index = path.indexOf(ASSET_TAG);
-            if (index < 0) continue;
-            String name = path.substring(index + ASSET_TAG.length());
-            if (name.contains("/") || !name.toLowerCase(Locale.US).endsWith(".bin")) continue;
-            list.add(new Entry(name, item.optLong("size")));
+            if (!path.startsWith(prefix)) continue;
+            String name = path.substring(prefix.length());
+            if (name.contains("/") || !isBin(name)) continue;
+            list.add(new Entry(source, name, item.optLong("size")));
         }
         sort(list);
         return list;
     }
 
-    private static List<Entry> parseGitHub(String json) throws Exception {
+    private static List<Entry> parseGitHub(String json, Source source) throws Exception {
         JSONArray array = new JSONArray(json);
         List<Entry> list = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) {
@@ -301,31 +408,35 @@ final class FirmwareRepository {
             String type = item.optString("type");
             if (!"file".equals(type)) continue;
             String name = item.optString("name");
-            if (!name.toLowerCase(Locale.US).endsWith(".bin")) continue;
-            list.add(new Entry(name, item.optLong("size")));
+            if (!isBin(name)) continue;
+            list.add(new Entry(source, name, item.optLong("size")));
         }
         sort(list);
         return list;
     }
 
-    /** jsDelivr 的目录页：<a href=".../assets/x.bin">x.bin</a> … <td class="size">427.76 KB</td>。 */
-    private static List<Entry> parseCdnListing(String html) {
+    /** jsDelivr 的目录页：<a href=".../x.bin">x.bin</a> … <td class="size">427.76 KB</td>。 */
+    private static List<Entry> parseCdnListing(String html, Source source) {
         List<Entry> list = new ArrayList<>();
         java.util.HashSet<String> seen = new java.util.HashSet<>();
+        String prefix = java.util.regex.Pattern.quote("/" + source.path);
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                "href=\"[^\"]*/app/src/main/assets/([^\"<>/]+\\.bin)\"[\\s\\S]{0,300}?<td class=\"size\">([^<]*)</td>")
+                "href=\"[^\"]*" + prefix + "([^\"<>/]+?)\"[\\s\\S]{0,300}?<td class=\"size\">([^<]*)</td>")
                 .matcher(html);
         while (matcher.find()) {
-            String name = matcher.group(1);
+            String name = decode(matcher.group(1));
+            if (!isBin(name)) continue;
             if (!seen.add(name)) continue;
-            list.add(new Entry(name, 0L, matcher.group(2).trim()));
+            String label = matcher.group(2).trim();
+            // 目录页给的是四舍五入后的文本，只当分类依据；精确大小留给清单接口
+            list.add(new Entry(source, name, 0L, label, bytesFromLabel(label)));
         }
         sort(list);
         return list;
     }
 
     /** GitHub 目录页里 react-app 的 embeddedData 带着当前条目表，没有文件大小。 */
-    private static List<Entry> parseGitHubHtml(String html) throws Exception {
+    private static List<Entry> parseGitHubHtml(String html, Source source) throws Exception {
         List<Entry> list = new ArrayList<>();
         java.util.regex.Matcher block = java.util.regex.Pattern.compile(
                 "<script type=\"application/json\" data-target=\"react-app\\.embeddedData\">(.*?)</script>",
@@ -333,13 +444,14 @@ final class FirmwareRepository {
         if (!block.find()) return list;
         JSONObject payload = new JSONObject(block.group(1)).optJSONObject("payload");
         if (payload == null) return list;
+        String folderPath = source.path.replaceAll("/$", "");
         JSONObject route = payload.optJSONObject("codeViewTreeRoute");
         JSONObject tree = route == null ? null : route.optJSONObject("tree");
         JSONArray items = tree == null ? null : tree.optJSONArray("items");
         if (items == null) {
             JSONObject layout = payload.optJSONObject("codeViewFileTreeLayoutRoute");
             JSONObject fileTree = layout == null ? null : layout.optJSONObject("fileTree");
-            JSONObject folder = fileTree == null ? null : fileTree.optJSONObject("app/src/main/assets");
+            JSONObject folder = fileTree == null ? null : fileTree.optJSONObject(folderPath);
             items = folder == null ? null : folder.optJSONArray("items");
         }
         if (items == null) return list;
@@ -348,11 +460,35 @@ final class FirmwareRepository {
             if (item == null) continue;
             if (!"file".equals(item.optString("contentType"))) continue;
             String name = item.optString("name");
-            if (!name.toLowerCase(Locale.US).endsWith(".bin")) continue;
-            list.add(new Entry(name, 0L));
+            if (!isBin(name)) continue;
+            list.add(new Entry(source, name, 0L));
         }
         sort(list);
         return list;
+    }
+
+    private static boolean isBin(String name) {
+        return name != null && name.toLowerCase(Locale.US).endsWith(".bin");
+    }
+
+    /** 把 jsDelivr 的 "427.76 KB" / "4.02 MB" 折成字节数，用来按体积分类。 */
+    private static long bytesFromLabel(String label) {
+        if (label == null) return 0L;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("([0-9]+(?:\\.[0-9]+)?)\\s*([KMG]?B)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(label.trim());
+        if (!matcher.find()) return 0L;
+        double value;
+        try {
+            value = Double.parseDouble(matcher.group(1));
+        } catch (Exception error) {
+            return 0L;
+        }
+        String unit = matcher.group(2).toUpperCase(Locale.US);
+        if ("MB".equals(unit)) value *= 1024 * 1024;
+        else if ("GB".equals(unit)) value *= 1024L * 1024L * 1024L;
+        else if ("KB".equals(unit)) value *= 1024;
+        return (long) value;
     }
 
     private static void sort(List<Entry> list) {
@@ -373,7 +509,7 @@ final class FirmwareRepository {
         File[] files = dir(context).listFiles();
         if (files == null) return list;
         for (File file : files) {
-            if (file.isFile() && file.getName().toLowerCase(Locale.US).endsWith(".bin") && file.length() > 0) {
+            if (file.isFile() && isBin(file.getName()) && file.length() > 0) {
                 list.add(file);
             }
         }
@@ -480,6 +616,14 @@ final class FirmwareRepository {
     private static String encode(String name) {
         try {
             return URLEncoder.encode(name, "UTF-8").replace("+", "%20");
+        } catch (Exception error) {
+            return name;
+        }
+    }
+
+    private static String decode(String name) {
+        try {
+            return URLDecoder.decode(name, "UTF-8");
         } catch (Exception error) {
             return name;
         }

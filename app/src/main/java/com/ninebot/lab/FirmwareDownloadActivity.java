@@ -2,9 +2,9 @@ package com.ninebot.lab;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.widget.LinearLayout;
@@ -13,6 +13,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -20,13 +21,25 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 固件下载：列出上游仓库 assets 里的 .bin，按需下载到 data 目录。 */
+/** 固件下载：按选定的源（上游 / 自己的仓库）列出 .bin，按需下载到 data 目录。 */
 public final class FirmwareDownloadActivity extends Activity {
-    /** 可视高度按手机剩余的列表区来，条目全部列出、框内滚动。 */
+    /** 固件分类：按体积区分 DIS（<1MB）与 TFT（≥1MB）。 */
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_DIS = 1;
+    private static final int FILTER_TFT = 2;
+    private static final long MB = 1024L * 1024L;
+
+    private static final String PREFS = "ninebot_lab_download";
+    private static final String KEY_SOURCE = "source_v1";
+    private static final String KEY_FILTER = "filter_v1";
 
     private LinearLayout listHost;
     private TextView hintView;
     private TextView statusView;
+    private TextView subtitleView;
+    private TextView refreshButton;
+    private LinearLayout sourceBar;
+    private LinearLayout filterBar;
     private static final int MAX_PARALLEL = 3;
     private static final int MAX_TASK_ROWS = 3;
 
@@ -40,22 +53,20 @@ public final class FirmwareDownloadActivity extends Activity {
     private LinearLayout taskCard;
     private TextView taskTitle;
     private boolean loading;
-    private TextView subtitleView;
+    private String sourceId = FirmwareRepository.SRC_UPSTREAM;
+    private int filter = FILTER_ALL;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window window = getWindow();
         window.setStatusBarColor(AppUi.BG);
         window.setNavigationBarColor(AppUi.BG);
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        sourceId = prefs.getString(KEY_SOURCE, FirmwareRepository.SRC_UPSTREAM);
+        filter = prefs.getInt(KEY_FILTER, FILTER_ALL);
         setContentView(createContentView());
-        List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this);
-        renderList(cached);
-        if (cached.isEmpty()) {
-            refresh(true);
-        } else {
-            status("已缓存 " + cached.size() + " 个 · 正在核对上游更新…");
-            refresh(true);
-        }
+        renderList(FirmwareRepository.cached(this, sourceId));
+        refresh(FirmwareRepository.cached(this, sourceId).isEmpty());
     }
 
     private int dp(float value) {
@@ -71,13 +82,15 @@ public final class FirmwareDownloadActivity extends Activity {
 
         LinearLayout bar = AppUi.row(this);
         bar.setPadding(0, 0, 0, dp(6));
-        hintView = AppUi.mono(this, "来源 EVWD1337/NinebotDebug · assets", 10, AppUi.DIM);
+        hintView = AppUi.mono(this, FirmwareRepository.source(sourceId).hint(), 10, AppUi.DIM);
         bar.addView(hintView, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView refresh = AppUi.button(this, "刷新列表", false);
-        refresh.setOnClickListener(view -> refresh(false));
-        bar.addView(refresh, new LinearLayout.LayoutParams(-2, -2));
+        refreshButton = AppUi.button(this, "刷新列表", false);
+        refreshButton.setOnClickListener(view -> refresh(false));
+        bar.addView(refreshButton, new LinearLayout.LayoutParams(-2, -2));
         root.addView(bar);
+
+        root.addView(createSelectors());
 
         LinearLayout card = AppUi.card(this);
         card.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -90,7 +103,7 @@ public final class FirmwareDownloadActivity extends Activity {
         int rowHeight = dp(56);
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
         int listHeight = Math.min(rowHeight * visibleRows,
-                Math.max(dp(200), screenHeight - dp(236)));
+                Math.max(dp(200), screenHeight - dp(352)));
         card.addView(listScroll, new LinearLayout.LayoutParams(-1, listHeight));
         root.addView(card, new LinearLayout.LayoutParams(-1, -2));
 
@@ -132,8 +145,7 @@ public final class FirmwareDownloadActivity extends Activity {
         TextView title = AppUi.text(this, "固件下载", 20, AppUi.TEXT);
         title.setTypeface(AppUi.MEDIUM);
         titles.addView(title);
-        subtitleView = AppUi.mono(this,
-                "上游 assets · 保存到 data/firmware", 10, AppUi.DIM);
+        subtitleView = AppUi.mono(this, "", 10, AppUi.DIM);
         subtitleView.setPadding(0, dp(4), 0, 0);
         titles.addView(subtitleView);
 
@@ -143,13 +155,107 @@ public final class FirmwareDownloadActivity extends Activity {
         return header;
     }
 
-    private void renderList(List<FirmwareRepository.Entry> entries) {
+    /** 两行选择：下载源 + 固件分类。 */
+    private View createSelectors() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, 0, 0, dp(10));
+
+        LinearLayout sourceRow = AppUi.row(this);
+        sourceRow.addView(AppUi.label(this, "下载源"), new LinearLayout.LayoutParams(dp(52), -2));
+        sourceBar = AppUi.row(this);
+        sourceRow.addView(sourceBar, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(sourceRow);
+
+        LinearLayout filterRow = AppUi.row(this);
+        filterRow.setPadding(0, dp(8), 0, 0);
+        filterRow.addView(AppUi.label(this, "分类"), new LinearLayout.LayoutParams(dp(52), -2));
+        filterBar = AppUi.row(this);
+        filterRow.addView(filterBar, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(filterRow);
+
+        buildSourceChips();
+        buildFilterChips();
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private void buildSourceChips() {
+        if (sourceBar == null) return;
+        sourceBar.removeAllViews();
+        List<FirmwareRepository.Source> sources = FirmwareRepository.sources();
+        for (int index = 0; index < sources.size(); index++) {
+            FirmwareRepository.Source source = sources.get(index);
+            final String id = source.id;
+            TextView chip = segment(source.label, id.equals(sourceId));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            if (index > 0) params.setMargins(dp(8), 0, 0, 0);
+            chip.setOnClickListener(view -> {
+                if (id.equals(sourceId)) return;
+                sourceId = id;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SOURCE, id).apply();
+                buildSourceChips();
+                List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, sourceId);
+                renderList(cached);
+                refresh(cached.isEmpty());
+            });
+            sourceBar.addView(chip, params);
+        }
+    }
+
+    private void buildFilterChips() {
+        if (filterBar == null) return;
+        filterBar.removeAllViews();
+        String[] labels = {"全部", "DIS <1MB", "TFT ≥1MB"};
+        for (int index = 0; index < labels.length; index++) {
+            final int value = index;
+            TextView chip = segment(labels[index], filter == value);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(32), 1f);
+            if (index > 0) params.setMargins(dp(8), 0, 0, 0);
+            chip.setOnClickListener(view -> {
+                if (filter == value) return;
+                filter = value;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_FILTER, value).apply();
+                buildFilterChips();
+                renderList(FirmwareRepository.cached(this, sourceId));
+            });
+            filterBar.addView(chip, params);
+        }
+    }
+
+    private TextView segment(CharSequence text, boolean selected) {
+        TextView chip = AppUi.chip(this, text, selected ? AppUi.INK : AppUi.MUTED,
+                selected ? AppUi.ACCENT : AppUi.SURFACE_ALT);
+        chip.setTextSize(11);
+        chip.setGravity(Gravity.CENTER);
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        AppMotion.pressFeedback(chip);
+        return chip;
+    }
+
+    private List<FirmwareRepository.Entry> filtered(List<FirmwareRepository.Entry> entries) {
+        if (filter == FILTER_ALL) return entries;
+        List<FirmwareRepository.Entry> list = new ArrayList<>();
+        for (FirmwareRepository.Entry entry : entries) {
+            long size = entry.classifySize();
+            if (filter == FILTER_DIS && size > 0 && size < MB) list.add(entry);
+            else if (filter == FILTER_TFT && size >= MB) list.add(entry);
+        }
+        return list;
+    }
+
+    private void renderList(List<FirmwareRepository.Entry> all) {
         if (listHost == null) return;
         listHost.removeAllViews();
         chips.clear();
-        if (entries.isEmpty()) {
-            if (subtitleView != null) subtitleView.setText("上游 assets · 保存到 data/firmware");
-            TextView empty = AppUi.text(this, loading ? "正在加载固件列表…" : "无可用固件 · 点刷新重试", 12.5f, AppUi.DIM);
+        List<FirmwareRepository.Entry> entries = filtered(all);
+        String sourceTag = FirmwareRepository.source(sourceId).label;
+        if (all.isEmpty()) {
+            if (subtitleView != null) subtitleView.setText(sourceTag + " · data/firmware");
+            TextView empty = AppUi.text(this, loading ? "正在加载固件列表…" : "无可用固件 · 点刷新重试",
+                    12.5f, AppUi.DIM);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(12), dp(24), dp(12), dp(24));
             listHost.addView(empty);
@@ -157,7 +263,17 @@ public final class FirmwareDownloadActivity extends Activity {
         }
         int count = entries.size();
         if (subtitleView != null) {
-            subtitleView.setText("上游 assets · 共 " + count + " 个 · data/firmware");
+            subtitleView.setText(filter == FILTER_ALL
+                    ? sourceTag + " · 共 " + count + " 个 · data/firmware"
+                    : sourceTag + " · " + filterLabel() + " " + count + "/" + all.size() + " 个 · data/firmware");
+        }
+        if (entries.isEmpty()) {
+            TextView empty = AppUi.text(this, filterLabel() + " 分类下没有固件 · 换分类或点刷新",
+                    12.5f, AppUi.DIM);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(12), dp(24), dp(12), dp(24));
+            listHost.addView(empty);
+            return;
         }
         for (int index = 0; index < count; index++) {
             FirmwareRepository.Entry entry = entries.get(index);
@@ -174,11 +290,15 @@ public final class FirmwareDownloadActivity extends Activity {
             updateChip(item.getKey(), item.getValue() + "%");
         }
 
-        if (count > 0) {
-            TextView more = AppUi.mono(this, "共 " + count + " 个 · 列表框内上下滑动查看", 10, AppUi.DIM);
-            more.setPadding(dp(12), dp(8), dp(12), dp(8));
-            listHost.addView(more);
-        }
+        TextView more = AppUi.mono(this, "共 " + count + " 个 · 列表框内上下滑动查看", 10, AppUi.DIM);
+        more.setPadding(dp(12), dp(8), dp(12), dp(8));
+        listHost.addView(more);
+    }
+
+    private String filterLabel() {
+        if (filter == FILTER_DIS) return "DIS";
+        if (filter == FILTER_TFT) return "TFT";
+        return "全部";
     }
 
     private View createRow(final FirmwareRepository.Entry entry) {
@@ -235,7 +355,7 @@ public final class FirmwareDownloadActivity extends Activity {
                     } else {
                         status("删除失败：" + entry.name);
                     }
-                    renderList(FirmwareRepository.cached(this));
+                    renderList(FirmwareRepository.cached(this, sourceId));
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -299,7 +419,7 @@ public final class FirmwareDownloadActivity extends Activity {
                     progress.remove(entry.name);
                     removeTaskRow(entry.name);
                     status("已下载 " + entry.name + " · " + FirmwareRepository.sizeLabel(file.length()));
-                    renderList(FirmwareRepository.cached(FirmwareDownloadActivity.this));
+                    renderList(FirmwareRepository.cached(FirmwareDownloadActivity.this, sourceId));
                 });
             }
 
@@ -384,36 +504,38 @@ public final class FirmwareDownloadActivity extends Activity {
     private void refresh(final boolean silent) {
         if (loading) return;
         loading = true;
+        final String requestSource = sourceId;
         if (!silent) {
-            status("正在拉取固件列表…");
+            status("正在拉取 " + FirmwareRepository.source(requestSource).label + " 固件列表…");
         } else {
-            renderList(FirmwareRepository.cached(this));
+            renderList(FirmwareRepository.cached(this, requestSource));
         }
         new Thread(() -> {
             try {
-                List<FirmwareRepository.Entry> entries = FirmwareRepository.refresh(this);
+                List<FirmwareRepository.Entry> entries = FirmwareRepository.refresh(this, requestSource);
                 runOnUiThread(() -> {
                     loading = false;
+                    if (!requestSource.equals(sourceId)) return;
                     renderList(entries);
                     status("已更新 " + entries.size() + " 个固件 · 索引 "
                             + FirmwareRepository.lastSource + " · "
-                            + timeLabel(FirmwareRepository.cachedAt(this)));
+                            + timeLabel(FirmwareRepository.cachedAt(this, requestSource)));
                     if (hintView != null) {
-                        hintView.setText("EVWD1337/NinebotDebug · 索引 "
-                                + FirmwareRepository.lastSource + " · 更新于 "
-                                + timeLabel(FirmwareRepository.cachedAt(this)));
+                        hintView.setText(FirmwareRepository.source(requestSource).hint() + " · 更新于 "
+                                + timeLabel(FirmwareRepository.cachedAt(this, requestSource)));
                     }
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     loading = false;
-                    List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this);
-                    if (!cached.isEmpty()) {
-                        renderList(cached);
-                        status("刷新失败，沿用缓存 " + cached.size() + " 个：" + error.getMessage());
+                    if (!requestSource.equals(sourceId)) return;
+                    List<FirmwareRepository.Entry> cached = FirmwareRepository.cached(this, requestSource);
+                    renderList(cached);
+                    if (cached.isEmpty()) {
+                        status("刷新失败：" + (error.getMessage() == null ? "网络异常" : error.getMessage()));
                     } else {
-                        renderList(cached);
-                        status("刷新失败：" + error.getMessage());
+                        status("刷新失败，沿用缓存 " + cached.size() + " 个："
+                                + (error.getMessage() == null ? "网络异常" : error.getMessage()));
                     }
                 });
             }
