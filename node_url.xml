@@ -6,5 +6,9 @@
   {
     "name": "网络收集",
     "url": "https://github.com/Anmoeny/NinebotLab/tree/main/firmware"
+  },
+  {
+    "name": "可用固件（已验证）",
+    "url": "https://github.com/Anmoeny/NinebotLab/tree/main/available_firmware"
   }
 ]
