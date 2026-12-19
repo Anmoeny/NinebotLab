@@ -12,6 +12,8 @@ import android.widget.TextView;
 /** 更多：导航到固件下载、车型过滤列表与关于。 */
 public final class MoreActivity extends Activity {
 
+    private View aboutDot;
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         VehicleModelCatalog.load(this);
@@ -52,9 +54,11 @@ public final class MoreActivity extends Activity {
                 "内置表 + 本地表 · 加入 / 移除车型",
                 ModelFilterActivity.class));
         card.addView(dividerRow());
-        card.addView(navRow("info", "关于",
-                "版本信息 · README",
-                AboutActivity.class));
+        View aboutRow = navRow("info", "关于",
+                "版本信息 · README · 检查更新",
+                AboutActivity.class, UpdateChecker.hasBadge(this));
+        aboutDot = aboutRow.findViewWithTag("badge");
+        card.addView(aboutRow);
         body.addView(card);
 
         body.addView(AppUi.space(this, 14));
@@ -91,6 +95,10 @@ public final class MoreActivity extends Activity {
     }
 
     private View navRow(String icon, String title, String subtitle, Class<?> target) {
+        return navRow(icon, title, subtitle, target, false);
+    }
+
+    private View navRow(String icon, String title, String subtitle, Class<?> target, boolean badge) {
         LinearLayout row = AppUi.row(this);
         row.setPadding(dp(14), dp(15), dp(12), dp(15));
         row.setClickable(true);
@@ -111,11 +119,29 @@ public final class MoreActivity extends Activity {
         texts.addView(subtitleView);
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        if (badge) {
+            View dot = new View(this);
+            dot.setTag("badge");
+            dot.setBackground(AppUi.dot(this, AppUi.ERROR));
+            LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dotParams.setMargins(0, 0, dp(8), 0);
+            dotParams.gravity = android.view.Gravity.CENTER_VERTICAL;
+            row.addView(dot, dotParams);
+        }
+
         UiIconView chevron = new UiIconView(this, "next", AppUi.DIM);
         row.addView(chevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
 
         row.setOnClickListener(view -> startActivity(new Intent(this, target)));
         return row;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (aboutDot != null) {
+            aboutDot.setVisibility(UpdateChecker.hasBadge(this) ? View.VISIBLE : View.GONE);
+        }
+        UpdateInstaller.resumePending(this);
     }
 
     private View dividerRow() {

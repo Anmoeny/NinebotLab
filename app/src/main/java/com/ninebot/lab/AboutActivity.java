@@ -27,7 +27,14 @@ public final class AboutActivity extends Activity {
         Window window = getWindow();
         window.setStatusBarColor(AppUi.BG);
         window.setNavigationBarColor(AppUi.BG);
+        // 进过关于页就算看过更新提示，清掉首页与更多页的红点
+        UpdateChecker.clearBadge(this);
         setContentView(createContentView());
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        UpdateInstaller.resumePending(this);
     }
 
     private int dp(float value) {
@@ -114,6 +121,11 @@ public final class AboutActivity extends Activity {
         subtitle.setPadding(0, dp(3), 0, 0);
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView check = AppUi.chip(this, "检测更新", AppUi.ACCENT, 0x1FC9F451);
+        check.setPadding(dp(12), dp(8), dp(12), dp(8));
+        check.setOnClickListener(view -> UpdateUi.manualCheck(this));
+        header.addView(check);
         return header;
     }
 

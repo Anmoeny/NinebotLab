@@ -126,6 +126,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private LinearLayout downloadedHost;
     private LinearLayout rescueDownloadedHost;
     private String downloadedSignature;
+    private View updateBadge;
     private View downloadedBox;
     private View rescueDownloadedBox;
     private LinearLayout deviceListContainer;
@@ -182,7 +183,46 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         setContentView(createContentView());
         updateConnectionUi(false);
         status("待命 · 先扫描并连接车辆");
+        startLaunchUpdateCheck();
+    }
+
+    // ------------------------------------------------------------- update gate
+
+    private boolean launchGateShown;
+
+    private void showLaunchGateOnce() {
+        if (launchGateShown) return;
+        launchGateShown = true;
         FirstRunGate.showIfNeeded(this);
+    }
+
+    /** 启动时先查 GitHub；查到新版本就先问更新，没查到或失败就直接进免责确认。 */
+    private void startLaunchUpdateCheck() {
+        final boolean[] settled = {false};
+        handler.postDelayed(() -> {
+            if (settled[0]) return;
+            settled[0] = true;
+            refreshUpdateBadge();
+            showLaunchGateOnce();
+        }, 4500L);
+
+        UpdateChecker.check(this, (release, error) -> {
+            if (isFinishing() || isDestroyed()) return;
+            refreshUpdateBadge();
+            if (settled[0]) return;
+            settled[0] = true;
+            if (release != null && !UpdateChecker.isIgnored(this, release.tag)) {
+                UpdateUi.showAvailable(this, release, false, this::showLaunchGateOnce);
+            } else {
+                showLaunchGateOnce();
+            }
+        });
+    }
+
+    /** 「更多」按钮右上角的小红点：有新版本且没被略过时亮着，进过关于页就灭。 */
+    private void refreshUpdateBadge() {
+        if (updateBadge == null) return;
+        updateBadge.setVisibility(UpdateChecker.hasBadge(this) ? View.VISIBLE : View.GONE);
     }
 
     // ---------------------------------------------------------------- layout
@@ -525,10 +565,21 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         header.addView(info, infoParams);
 
         UiIconView more = new UiIconView(this, "more", AppUi.MUTED);
+        more.setOnClickListener(view -> startActivity(new Intent(this, MoreActivity.class)));
+
+        FrameLayout moreBox = new FrameLayout(this);
+        moreBox.addView(more, new FrameLayout.LayoutParams(-1, -1));
+        updateBadge = new View(this);
+        updateBadge.setBackground(AppUi.dot(this, AppUi.ERROR));
+        updateBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams badgeParams =
+                new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
+        badgeParams.topMargin = dp(1);
+        badgeParams.rightMargin = dp(1);
+        moreBox.addView(updateBadge, badgeParams);
         LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(dp(26), dp(26));
         moreParams.setMargins(0, 0, dp(12), 0);
-        more.setOnClickListener(view -> startActivity(new Intent(this, MoreActivity.class)));
-        header.addView(more, moreParams);
+        header.addView(moreBox, moreParams);
 
         connectionChip = AppUi.chip(this, "未连接", AppUi.MUTED, 0xFF161A20);
         header.addView(connectionChip);
@@ -2214,6 +2265,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         VehicleModelCatalog.load(this);
         refreshDownloadedIfChanged();
         updateConnectionUi(client.isAuthenticated());
+        refreshUpdateBadge();
+        UpdateInstaller.resumePending(this);
     }
 
     /** 已下载固件没变化就不重建列表，避免每次回到首页把滚动位置顶回顶部。 */

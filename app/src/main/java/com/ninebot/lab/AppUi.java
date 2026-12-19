@@ -107,6 +107,14 @@ final class AppUi {
         return drawable;
     }
 
+    /** 小圆点（更新提示用）。 */
+    static GradientDrawable dot(Context context, int color) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setColor(color);
+        return drawable;
+    }
+
     static GradientDrawable backdrop(Context context) {
         GradientDrawable drawable = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG_TOP, BG});
