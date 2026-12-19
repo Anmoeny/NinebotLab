@@ -65,3 +65,6 @@ replay_pid*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# 发布目录里的 APK 允许入库
+!releases/*.apk
