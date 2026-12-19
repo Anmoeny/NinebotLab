@@ -215,7 +215,11 @@ final class FirmwareRepository {
                 if (item == null) continue;
                 String name = item.optString("n");
                 if (name.isEmpty()) continue;
-                list.add(new Entry(source, name, item.optLong("s"), item.optString("l")));
+                long size = item.optLong("s", 0L);
+                String label = item.optString("l", "");
+                long approx = item.optLong("a", 0L);
+                if (approx <= 0 && size <= 0 && !label.isEmpty()) approx = bytesFromLabel(label);
+                list.add(new Entry(source, name, size, label, approx));
             }
         } catch (Exception ignored) {
         }
@@ -372,6 +376,7 @@ final class FirmwareRepository {
             item.put("n", entry.name);
             item.put("s", entry.size);
             item.put("l", entry.label);
+            item.put("a", entry.approx);
             array.put(item);
         }
         SharedPreferences.Editor editor = prefs(context).edit()

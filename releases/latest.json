@@ -1,10 +1,10 @@
 {
-  "version": "1.5.26",
-  "version_code": 35,
-  "tag": "v1.5.26",
-  "notes": "分类筛选改为在当前列表内筛选，不再触发刷新；保留滚动位置",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.26/NinebotLab-1.5.26-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.26-debug.apk",
-  "apk_name": "NinebotLab-1.5.26-debug.apk",
-  "apk_size": 199739
+  "version": "1.5.27",
+  "version_code": 36,
+  "tag": "v1.5.27",
+  "notes": "修复下载固件后 DIS/TFT 分类被清空；下载与删除后只重排当前列表",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.27/NinebotLab-1.5.27-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.27-debug.apk",
+  "apk_name": "NinebotLab-1.5.27-debug.apk",
+  "apk_size": 200067
 }

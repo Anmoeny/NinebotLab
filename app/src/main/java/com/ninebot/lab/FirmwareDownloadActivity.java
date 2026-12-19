@@ -302,7 +302,13 @@ public final class FirmwareDownloadActivity extends Activity {
             updateChip(item.getKey(), item.getValue() + "%");
         }
 
-        TextView more = AppUi.mono(this, "共 " + count + " 个 · 列表框内上下滑动查看", 10, AppUi.DIM);
+        int unknown = 0;
+        for (FirmwareRepository.Entry entry : all) {
+            if (entry.classifySize() <= 0) unknown++;
+        }
+        String footer = "共 " + count + " 个 · 列表框内上下滑动查看";
+        if (unknown > 0 && filter == FILTER_ALL) footer += " · " + unknown + " 个体积未知（只在此分类显示）";
+        TextView more = AppUi.mono(this, footer, 10, AppUi.DIM);
         more.setPadding(dp(12), dp(8), dp(12), dp(8));
         listHost.addView(more);
 
@@ -371,7 +377,7 @@ public final class FirmwareDownloadActivity extends Activity {
                     } else {
                         status("删除失败：" + entry.name);
                     }
-                    renderList(FirmwareRepository.cached(this, sourceId));
+                    renderFiltered();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -435,7 +441,7 @@ public final class FirmwareDownloadActivity extends Activity {
                     progress.remove(entry.name);
                     removeTaskRow(entry.name);
                     status("已下载 " + entry.name + " · " + FirmwareRepository.sizeLabel(file.length()));
-                    renderList(FirmwareRepository.cached(FirmwareDownloadActivity.this, sourceId));
+                    renderFiltered();
                 });
             }
 
