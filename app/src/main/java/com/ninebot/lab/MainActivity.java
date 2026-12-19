@@ -1,0 +1,2375 @@
+package com.ninebot.lab;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.text.InputFilter;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Console with two jobs only: bring up a Bluetooth link to the dashboard and
+ * push a self-supplied .bin image into DIS or TFT.
+ */
+public final class MainActivity extends Activity implements VehicleBleClient.Listener {
+    private static final long SCAN_WINDOW_MS = 8000L;
+    private static final int REQ_BLE_PERMISSIONS = 4101;
+    private static final int REQ_WIFI_PERMISSION = 4102;
+    private static final int REQ_PICK_DIS = 4201;
+    private static final int REQ_PICK_TFT = 4202;
+    private static final int REQ_PICK_DIS_RESCUE = 4203;
+    private static final int REQ_PICK_TFT_RESCUE = 4204;
+    private static final String PREFS = "ninebot_lab_console";
+    private static final String PREF_DISCLAIMER = "disclaimer_v1";
+    private static final String PREF_RESCUE_SN = "rescue_serial_v1";
+    /** 已下载列表可见行数（不是加载上限，框内可滚动看全部）。 */
+    private static final int DOWNLOADED_ROWS = 5;
+    private static final int LIST_ROW_DP = 56;
+
+    static String pendingLocalFirmware;
+    static boolean pendingLocalFirmwareTft;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Map<String, ScanHit> scanHits = new LinkedHashMap<>();
+
+    private VehicleBleClient client;
+    private TftWifiOtaClient tftWifiOtaClient;
+    private BluetoothLeScanner scanner;
+
+    private boolean scanning;
+    private boolean activeScanUnfiltered;
+    private boolean pairingInProgress;
+    private boolean otaInProgress;
+    private boolean wifiOtaInProgress;
+
+    private String connectedAddress;
+    private String connectedName;
+    private String connectedSerial;
+    private VehicleBleClient.Identity identity;
+
+    private byte[] disFirmware;
+    private String disFileName;
+    private String disFirmwareSha;
+    private byte[] tftFirmware;
+    private String tftFileName;
+    private String tftFirmwareSha;
+
+    private byte[] rescueDisFirmware;
+    private String rescueDisFileName;
+    private String rescueDisFirmwareSha;
+    private byte[] rescueTftFirmware;
+    private String rescueTftFileName;
+    private String rescueTftFirmwareSha;
+
+    private byte[] pendingWifiFirmware;
+    private String pendingWifiFileName;
+    private String pendingWifiSha;
+
+    private long otaProgressStartedAtMs;
+    private long otaProgressLastAtMs;
+    private int otaProgressLastPacket;
+    private double otaSmoothedMsPerPacket;
+
+    private TextView connectionChip;
+    private TextView heroNameView;
+    private TextView heroMetaView;
+    private TextView linkValueView;
+    private TextView authValueView;
+    private TextView deviceHintView;
+    private TextView flashHintView;
+    private TextView rescueHintView;
+    private LinearLayout downloadedHost;
+    private LinearLayout rescueDownloadedHost;
+    private View downloadedBox;
+    private View rescueDownloadedBox;
+    private LinearLayout deviceListContainer;
+    private ScrollView deviceListScroll;
+    private TextView disFileNameView;
+    private TextView disFileMetaView;
+    private TextView tftFileNameView;
+    private TextView tftFileMetaView;
+    private LabActionButton scanButton;
+    private LabActionButton allDeviceButton;
+    private LabActionButton pairButton;
+    private LabActionButton disconnectButton;
+    private LabActionButton disPickButton;
+    private LabActionButton disWriteButton;
+    private LabActionButton tftPickButton;
+    private LabActionButton tftWriteButton;
+    private TextView statusLineView;
+    private TextView progressPercentView;
+    private TextView progressDetailView;
+    private UiProgressView progressBar;
+    private LinearLayout progressBlock;
+
+    private ScrollView linkScroll;
+    private ScrollView rescueScroll;
+    private TextView tabLinkView;
+    private TextView tabRescueView;
+    private EditText rescueSnInput;
+    private TextView rescueFileView;
+    private TextView rescueFileMetaView;
+    private TextView rescueDisTab;
+    private TextView rescueTftTab;
+    private LabActionButton rescuePickButton;
+    private LabActionButton rescueStartButton;
+    private LabActionButton rescueStopButton;
+    private boolean rescueTft;
+    private boolean rescueActive;
+    private String rescueSn;
+    private boolean pendingRescueStart;
+    private boolean currentOtaIsTft;
+    private boolean tftStopRequested;
+
+    private final Runnable finishScanRunnable = this::finishScan;
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(AppUi.BG);
+        getWindow().setNavigationBarColor(AppUi.BG);
+        VehicleModelCatalog.load(this);
+        FirmwareRepository.prefetch(this);
+        client = new VehicleBleClient(this, this);
+        tftWifiOtaClient = new TftWifiOtaClient();
+        setContentView(createContentView());
+        updateConnectionUi(false);
+        status("待命 · 先扫描并连接车辆");
+        FirstRunGate.showIfNeeded(this);
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    private View createContentView() {
+        LinearLayout root = AppUi.column(this);
+        root.setBackground(AppUi.backdrop(this));
+        root.setPadding(dp(20), dp(14), dp(20), dp(14));
+
+        root.addView(createHeader());
+        root.addView(createPageSwitcher());
+
+        FrameLayout host = new FrameLayout(this);
+        linkScroll = buildLinkPage();
+        rescueScroll = buildRescuePage();
+        host.addView(linkScroll, new FrameLayout.LayoutParams(-1, -1));
+        host.addView(rescueScroll, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(host, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        root.addView(createConsole());
+        selectPage(0);
+        return root;
+    }
+
+    private View createPageSwitcher() {
+        LinearLayout bar = AppUi.row(this);
+        bar.setPadding(0, 0, 0, dp(12));
+
+        LinearLayout track = AppUi.row(this);
+        track.setPadding(dp(4), dp(4), dp(4), dp(4));
+        track.setBackground(AppUi.shape(this, AppUi.SURFACE, AppUi.BORDER, 14));
+
+        tabLinkView = pageTab("连接与刷写");
+        tabLinkView.setOnClickListener(view -> selectPage(0));
+        tabRescueView = pageTab("救砖模式");
+        tabRescueView.setOnClickListener(view -> selectPage(1));
+
+        track.addView(tabLinkView, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        track.addView(tabRescueView, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        bar.addView(track, new LinearLayout.LayoutParams(-1, -2));
+        return bar;
+    }
+
+    private TextView pageTab(String text) {
+        TextView tab = AppUi.text(this, text, 12.5f, AppUi.MUTED);
+        tab.setTypeface(AppUi.MEDIUM);
+        tab.setGravity(Gravity.CENTER);
+        tab.setClickable(true);
+        tab.setFocusable(true);
+        AppMotion.pressFeedback(tab);
+        return tab;
+    }
+
+    private void selectPage(int index) {
+        boolean link = index == 0;
+        if (linkScroll != null) linkScroll.setVisibility(link ? View.VISIBLE : View.GONE);
+        if (rescueScroll != null) rescueScroll.setVisibility(link ? View.GONE : View.VISIBLE);
+        styleTab(tabLinkView, link);
+        styleTab(tabRescueView, !link);
+        if (!link) {
+            updateRescueFileCard();
+            renderDownloadedInto(rescueDownloadedHost, true);
+            renderRescueHint();
+        }
+    }
+
+    private void styleTab(TextView tab, boolean selected) {
+        if (tab == null) return;
+        tab.setTextColor(selected ? AppUi.ACCENT : AppUi.MUTED);
+        tab.setBackground(AppUi.shape(this, selected ? AppUi.SURFACE_ALT : 0x00000000, 0, 10));
+    }
+
+    private ScrollView buildLinkPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        LinearLayout body = AppUi.column(this);
+        body.setPadding(0, dp(2), 0, dp(20));
+        body.addView(createHeroCard());
+        body.addView(AppUi.space(this, 10));
+        body.addView(createActionCluster());
+        body.addView(AppUi.space(this, 20));
+        body.addView(createDeviceSection());
+        body.addView(AppUi.space(this, 20));
+        body.addView(createFirmwareSection());
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private ScrollView buildRescuePage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        LinearLayout body = AppUi.column(this);
+        body.setPadding(0, dp(2), 0, dp(20));
+
+        LinearLayout header = AppUi.row(this);
+        header.setPadding(0, 0, 0, dp(10));
+        header.addView(AppUi.label(this, "救砖模式"), new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(AppUi.mono(this, "AUTO FLASH", 10, AppUi.DIM));
+        body.addView(header);
+
+        TextView note = AppUi.text(this,
+                "输入仪表 SN 与固件，配对成功后自动写入。适用于黑屏、卡在开机画面或上一次刷写中断的机器。",
+                12.5f, AppUi.MUTED);
+        note.setLineSpacing(dp(4), 1f);
+        body.addView(note);
+        body.addView(AppUi.space(this, 12));
+
+        body.addView(createSerialCard());
+        body.addView(AppUi.space(this, 10));
+        body.addView(createRescueFlashCard());
+        body.addView(createRescueHistoryHint());
+        body.addView(AppUi.space(this, 10));
+        body.addView(createRescueDownloadedCard());
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private View createRescueHistoryHint() {
+        rescueHintView = AppUi.text(this, "", 11, AppUi.INFO);
+        rescueHintView.setPadding(dp(2), dp(8), dp(2), dp(2));
+        rescueHintView.setMaxLines(3);
+        rescueHintView.setLineSpacing(dp(3), 1f);
+        rescueHintView.setClickable(true);
+        rescueHintView.setOnClickListener(view -> showRescueHistory());
+        renderRescueHint();
+        return rescueHintView;
+    }
+
+    private View createRescueDownloadedCard() {
+        LinearLayout card = AppUi.card(this);
+
+        LinearLayout head = AppUi.row(this);
+        head.setPadding(0, 0, 0, dp(6));
+        head.addView(AppUi.label(this, "已下载固件"), new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView wipeAll = AppUi.chip(this, "全部删除", AppUi.ERROR, 0x1FFF8A8A);
+        wipeAll.setClickable(true);
+        wipeAll.setOnClickListener(view -> confirmDeleteAllFirmware());
+        LinearLayout.LayoutParams wipeParams = new LinearLayout.LayoutParams(-2, -2);
+        wipeParams.setMargins(0, 0, dp(8), 0);
+        head.addView(wipeAll, wipeParams);
+        head.addView(AppUi.mono(this, "data/firmware", 10, AppUi.DIM));
+        card.addView(head);
+
+        TextView note = AppUi.mono(this, "点一行按当前刷入类型直接载入", 9.5f, AppUi.DIM);
+        note.setPadding(0, 0, 0, dp(8));
+        card.addView(note);
+
+        rescueDownloadedHost = AppUi.column(this);
+        rescueDownloadedBox = fixedListBox(rescueDownloadedHost, DOWNLOADED_ROWS);
+        card.addView(rescueDownloadedBox,
+                new LinearLayout.LayoutParams(-1, dp(LIST_ROW_DP * DOWNLOADED_ROWS)));
+        renderDownloadedInto(rescueDownloadedHost, true);
+        return card;
+    }
+
+    private View createSerialCard() {
+        LinearLayout card = AppUi.card(this);
+        card.addView(AppUi.label(this, "设备序列号"));
+
+        rescueSnInput = new EditText(this);
+        rescueSnInput.setHint("2TDAxxxxxxxxxx");
+        String lastSerial = prefs().getString(PREF_RESCUE_SN, null);
+        if (lastSerial != null && !lastSerial.isEmpty()) {
+            rescueSnInput.setText(lastSerial);
+            rescueSnInput.setSelection(lastSerial.length());
+        }
+        rescueSnInput.setSingleLine(true);
+        rescueSnInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        rescueSnInput.setTypeface(AppUi.MONO);
+        AppUi.input(rescueSnInput);
+        rescueSnInput.setFilters(new InputFilter[]{
+                new InputFilter.AllCaps(),
+                new InputFilter.LengthFilter(16),
+                (source, start, end, dest, dstart, dend) -> {
+                    for (int index = start; index < end; index++) {
+                        if (!Character.isLetterOrDigit(source.charAt(index))) return "";
+                    }
+                    return null;
+                }
+        });
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, dp(54));
+        inputParams.topMargin = dp(10);
+        card.addView(rescueSnInput, inputParams);
+
+        TextView hint = AppUi.mono(this, "14 位 · 仪表背面标签 / 包装盒", 10, AppUi.DIM);
+        hint.setPadding(0, dp(8), 0, 0);
+        card.addView(hint);
+        return card;
+    }
+
+    private View createRescueFlashCard() {
+        LinearLayout card = AppUi.card(this);
+
+        LinearLayout head = AppUi.row(this);
+        head.addView(AppUi.label(this, "刷入类型"), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(AppUi.mono(this, "DIS / TFT", 10, AppUi.DIM));
+        card.addView(head);
+
+        LinearLayout types = AppUi.row(this);
+        LinearLayout.LayoutParams typeParams = new LinearLayout.LayoutParams(0, dp(44));
+        rescueDisTab = typeChip("DIS · 控制器");
+        rescueDisTab.setOnClickListener(view -> selectRescueType(false));
+        types.addView(rescueDisTab, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        LinearLayout.LayoutParams tftParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        tftParams.setMargins(dp(8), 0, 0, 0);
+        rescueTftTab = typeChip("TFT · 仪表屏");
+        rescueTftTab.setOnClickListener(view -> selectRescueType(true));
+        types.addView(rescueTftTab, tftParams);
+        LinearLayout.LayoutParams typesParams = new LinearLayout.LayoutParams(-1, -2);
+        typesParams.topMargin = dp(10);
+        card.addView(types, typesParams);
+
+        card.addView(AppUi.space(this, 14));
+        card.addView(AppUi.divider(this));
+        card.addView(AppUi.space(this, 12));
+
+        rescueFileView = AppUi.text(this, "未选择文件", 15, AppUi.TEXT);
+        rescueFileView.setTypeface(AppUi.MEDIUM);
+        rescueFileView.setPadding(0, dp(10), 0, 0);
+        rescueFileView.setMaxLines(1);
+        rescueFileView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.addView(rescueFileView);
+
+        rescueFileMetaView = AppUi.mono(this, "—", 10, AppUi.DIM);
+        rescueFileMetaView.setPadding(0, dp(5), 0, 0);
+        rescueFileMetaView.setMaxLines(2);
+        card.addView(rescueFileMetaView);
+
+        card.addView(AppUi.space(this, 14));
+
+        rescuePickButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_file, false);
+        rescuePickButton.setText("选择文件\n只进救砖槽位，不动首页的自定义固件");
+        rescuePickButton.setOnClickListener(view -> pickFirmware(rescueTft, true));
+        noChevron(rescuePickButton);
+        card.addView(rescuePickButton, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout hint = AppUi.row(this);
+        hint.setPadding(dp(12), dp(11), dp(12), dp(11));
+        hint.setBackground(AppUi.shape(this, 0x14C9F451, 0x33C9F451, 12));
+        UiIconView info = new UiIconView(this, "info", AppUi.ACCENT);
+        hint.addView(info, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        TextView hintText = AppUi.text(this, "配对成功后自动刷入自定义固件", 12, AppUi.TEXT);
+        hintText.setPadding(dp(9), 0, 0, 0);
+        hint.addView(hintText, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
+        hintParams.topMargin = dp(12);
+        card.addView(hint, hintParams);
+
+        rescueStartButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_mark, true);
+        rescueStartButton.setText("开始救砖\n自动连接 → 配对 → 写入");
+        rescueStartButton.setOnClickListener(view -> startRescue());
+        noChevron(rescueStartButton);
+        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(-1, -2);
+        startParams.topMargin = dp(12);
+        card.addView(rescueStartButton, startParams);
+
+        rescueStopButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_unlink, false);
+        rescueStopButton.setText("停止\n仅 TFT 写入可中止，DIS 需等结束");
+        rescueStopButton.setOnClickListener(view -> stopTftTransfer());
+        noChevron(rescueStopButton);
+        LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(-1, -2);
+        stopParams.topMargin = dp(8);
+        card.addView(rescueStopButton, stopParams);
+
+        selectRescueType(false);
+        return card;
+    }
+
+    private TextView typeChip(String text) {
+        TextView chip = AppUi.text(this, text, 12.5f, AppUi.MUTED);
+        chip.setTypeface(AppUi.MEDIUM);
+        chip.setGravity(Gravity.CENTER);
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        AppMotion.pressFeedback(chip);
+        return chip;
+    }
+
+    private void selectRescueType(boolean tft) {
+        rescueTft = tft;
+        styleTypeChip(rescueDisTab, !tft);
+        styleTypeChip(rescueTftTab, tft);
+        updateRescueFileCard();
+    }
+
+    private void styleTypeChip(TextView chip, boolean selected) {
+        if (chip == null) return;
+        chip.setTextColor(selected ? AppUi.ACCENT : AppUi.MUTED);
+        chip.setBackground(AppUi.shape(this,
+                selected ? 0x1FC9F451 : AppUi.SURFACE_ALT,
+                selected ? 0xFF3A4527 : AppUi.BORDER, 12));
+    }
+
+    private void updateRescueFileCard() {
+        if (rescueFileView == null) return;
+        boolean tft = rescueTft;
+        String name = tft ? rescueTftFileName : rescueDisFileName;
+        byte[] firmware = tft ? rescueTftFirmware : rescueDisFirmware;
+        String sha = tft ? rescueTftFirmwareSha : rescueDisFirmwareSha;
+        rescueFileView.setText(name == null ? "未选择文件" : name);
+        if (firmware == null) {
+            rescueFileMetaView.setText((tft ? "TFT 0x23" : "DIS 0x01")
+                    + " · 救砖独立槽位，尚未选择固件");
+        } else {
+            rescueFileMetaView.setText((tft ? "TFT 0x23 · " : "DIS 0x01 · ")
+                    + sizeLabel(firmware.length) + "\nSHA " + shortSha(sha));
+        }
+    }
+
+    private View createHeader() {
+        LinearLayout header = AppUi.row(this);
+        header.setPadding(0, 0, 0, dp(14));
+
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_glyph_mark);
+        mark.setColorFilter(AppUi.ACCENT);
+        header.addView(mark, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+        LinearLayout titles = AppUi.column(this);
+        titles.setPadding(dp(10), 0, 0, 0);
+        TextView wordmark = AppUi.text(this, "九号仪控", 16, AppUi.TEXT);
+        wordmark.setTypeface(AppUi.MEDIUM);
+        wordmark.setLetterSpacing(.04f);
+        titles.addView(wordmark);
+        TextView subtitle = AppUi.label(this, "BLE · IAP CONSOLE");
+        subtitle.setPadding(0, dp(3), 0, 0);
+        titles.addView(subtitle);
+        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        UiIconView info = new UiIconView(this, "info", AppUi.MUTED);
+        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(26), dp(26));
+        infoParams.setMargins(0, 0, dp(12), 0);
+        info.setOnClickListener(view -> showManual());
+        header.addView(info, infoParams);
+
+        UiIconView more = new UiIconView(this, "more", AppUi.MUTED);
+        LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(dp(26), dp(26));
+        moreParams.setMargins(0, 0, dp(12), 0);
+        more.setOnClickListener(view -> startActivity(new Intent(this, MoreActivity.class)));
+        header.addView(more, moreParams);
+
+        connectionChip = AppUi.chip(this, "未连接", AppUi.MUTED, 0xFF161A20);
+        header.addView(connectionChip);
+        return header;
+    }
+
+    private View createHeroCard() {
+        LinearLayout card = AppUi.card(this);
+
+        LinearLayout top = AppUi.row(this);
+        top.addView(AppUi.label(this, "当前车辆"), new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView protocol = AppUi.mono(this, "ENC2 · IAP", 9.5f, AppUi.DIM);
+        top.addView(protocol);
+        card.addView(top);
+
+        heroNameView = AppUi.text(this, "未连接车辆", 23, AppUi.TEXT);
+        heroNameView.setTypeface(AppUi.MEDIUM);
+        heroNameView.setPadding(0, dp(10), 0, 0);
+        card.addView(heroNameView);
+
+        heroMetaView = AppUi.mono(this, "扫描后选择车辆建立 GATT 链路", 11, AppUi.DIM);
+        heroMetaView.setPadding(0, dp(6), 0, 0);
+        card.addView(heroMetaView);
+
+        card.addView(AppUi.space(this, 14));
+        card.addView(AppUi.divider(this));
+        card.addView(AppUi.space(this, 12));
+
+        LinearLayout metrics = AppUi.row(this);
+        addMetricCell(metrics, "链路 LINK", value -> linkValueView = value, 0);
+        addMetricCell(metrics, "认证 AUTH", value -> authValueView = value, 12);
+        card.addView(metrics);
+        return card;
+    }
+
+    private interface ValueSink { void accept(TextView view); }
+
+    private void addMetricCell(LinearLayout row, String labelText, ValueSink sink, int leadingGap) {
+        if (leadingGap > 0) {
+            row.addView(AppUi.verticalDivider(this), new LinearLayout.LayoutParams(dp(1), dp(30)));
+        }
+        LinearLayout wrap = AppUi.column(this);
+        wrap.setPadding(dp(leadingGap), 0, 0, 0);
+        wrap.addView(metricCell(labelText, sink), new LinearLayout.LayoutParams(-1, -2));
+        row.addView(wrap, new LinearLayout.LayoutParams(0, -2, 1f));
+    }
+
+    private LinearLayout metricCell(String labelText, ValueSink sink) {
+        LinearLayout column = AppUi.column(this);
+        column.addView(AppUi.label(this, labelText));
+        TextView value = AppUi.mono(this, "—", 15, AppUi.TEXT);
+        value.setPadding(0, dp(6), 0, 0);
+        column.addView(value);
+        sink.accept(value);
+        return column;
+    }
+
+    private View createActionCluster() {
+        LinearLayout cluster = AppUi.column(this);
+
+        scanButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_scan, true);
+        scanButton.setText("扫描附近车辆\n8 秒窗口 · 自动过滤九号仪表");
+        scanButton.setOnClickListener(view -> startScan(false));
+        noChevron(scanButton);
+        cluster.addView(scanButton, new LinearLayout.LayoutParams(-1, -2));
+
+        cluster.addView(AppUi.space(this, 8));
+
+        LinearLayout row = AppUi.row(this);
+        allDeviceButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_bt, false);
+        allDeviceButton.setText("全部设备\n不做过滤");
+        allDeviceButton.setOnClickListener(view -> startScan(true));
+        noChevron(allDeviceButton);
+        LinearLayout.LayoutParams allParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        allParams.setMargins(0, 0, dp(8), 0);
+        row.addView(allDeviceButton, allParams);
+
+        pairButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_pair, false);
+        pairButton.setText("重新配对\n连接后自动进行，失败可重试");
+        pairButton.setOnClickListener(view -> authenticate());
+        noChevron(pairButton);
+        row.addView(pairButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        cluster.addView(row);
+
+        cluster.addView(AppUi.space(this, 8));
+
+        disconnectButton = new LabActionButton(this, LabActionButton.MODE_LIST, R.drawable.ic_glyph_unlink, false);
+        disconnectButton.setText("断开连接");
+        disconnectButton.setOnClickListener(view -> {
+            if (otaInProgress) {
+                status("写入进行中，暂不能断开。");
+                return;
+            }
+            client.disconnect();
+            status("正在断开…");
+        });
+        noChevron(disconnectButton);
+        cluster.addView(disconnectButton, new LinearLayout.LayoutParams(-1, -2));
+        return cluster;
+    }
+
+    private View createDeviceSection() {
+        LinearLayout section = AppUi.column(this);
+
+        LinearLayout header = AppUi.row(this);
+        header.setPadding(0, 0, 0, dp(10));
+        header.addView(AppUi.label(this, "附近设备"), new LinearLayout.LayoutParams(0, -2, 1f));
+        deviceHintView = AppUi.mono(this, "等待扫描", 10, AppUi.DIM);
+        header.addView(deviceHintView);
+        section.addView(header);
+
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        deviceListContainer = AppUi.column(this);
+        deviceListScroll = new LabScrollView(this);
+        deviceListScroll.addView(deviceListContainer, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(deviceListScroll, new LinearLayout.LayoutParams(-1, dp(286)));
+        section.addView(card);
+        renderHits();
+        return section;
+    }
+
+    private View createFirmwareSection() {
+        LinearLayout section = AppUi.column(this);
+
+        LinearLayout header = AppUi.row(this);
+        header.setPadding(0, 0, 0, dp(4));
+        header.addView(AppUi.label(this, "自定义固件"), new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(AppUi.mono(this, "LOCAL .BIN", 10, AppUi.DIM));
+        section.addView(header);
+
+        TextView note = AppUi.mono(this, "自备固件或 data/firmware 下载 · 写入前复核 SHA-256", 10, AppUi.DIM);
+        note.setPadding(0, 0, 0, dp(6));
+        section.addView(note);
+
+        flashHintView = AppUi.text(this, "", 11, AppUi.INFO);
+        flashHintView.setPadding(dp(2), 0, dp(2), dp(10));
+        flashHintView.setMaxLines(3);
+        flashHintView.setLineSpacing(dp(3), 1f);
+        flashHintView.setClickable(true);
+        flashHintView.setOnClickListener(view -> showFlashHistory());
+        section.addView(flashHintView);
+        renderFlashHint();
+
+        LinearLayout card = AppUi.card(this);
+        card.addView(createFirmwareCard(false));
+        card.addView(AppUi.divider(this));
+        card.addView(createFirmwareCard(true));
+        card.addView(AppUi.divider(this));
+        card.addView(createDownloadedBlock());
+        section.addView(card);
+        return section;
+    }
+
+    private View createDownloadedBlock() {
+        LinearLayout block = AppUi.column(this);
+
+        LinearLayout head = AppUi.row(this);
+        head.setPadding(0, dp(14), 0, dp(8));
+        head.addView(AppUi.label(this, "已下载固件"), new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView wipeAll = AppUi.chip(this, "全部删除", AppUi.ERROR, 0x1FFF8A8A);
+        wipeAll.setClickable(true);
+        wipeAll.setOnClickListener(view -> confirmDeleteAllFirmware());
+        LinearLayout.LayoutParams wipeParams = new LinearLayout.LayoutParams(-2, -2);
+        wipeParams.setMargins(0, 0, dp(8), 0);
+        head.addView(wipeAll, wipeParams);
+        head.addView(AppUi.mono(this, "data/firmware", 10, AppUi.DIM));
+        block.addView(head);
+
+        downloadedHost = AppUi.column(this);
+        downloadedBox = fixedListBox(downloadedHost, DOWNLOADED_ROWS);
+        block.addView(downloadedBox,
+                new LinearLayout.LayoutParams(-1, dp(LIST_ROW_DP * DOWNLOADED_ROWS)));
+        renderDownloaded();
+        return block;
+    }
+
+    private void renderDownloaded() {
+        renderDownloadedInto(downloadedHost, false);
+    }
+
+    private void renderDownloadedInto(LinearLayout host, final boolean rescue) {
+        if (host == null) return;
+        host.removeAllViews();
+        java.util.List<java.io.File> files = FirmwareRepository.downloaded(this);
+        if (files.isEmpty()) {
+            TextView empty = AppUi.mono(this, "无可用固件 · 去 更多 → 固件下载 获取", 11, AppUi.DIM);
+            empty.setPadding(dp(2), dp(2), dp(2), dp(10));
+            host.addView(empty);
+            resizeListBox(host, 0);
+            return;
+        }
+        resizeListBox(host, files.size());
+        int count = files.size();
+        for (int index = 0; index < count; index++) {
+            final java.io.File file = files.get(index);
+            LinearLayout row = AppUi.row(this);
+            row.setPadding(dp(10), dp(8), dp(8), dp(8));
+            row.setMinimumHeight(dp(46));
+            row.setBackground(AppUi.shape(this, 0x0AFFFFFF, 0, 12));
+            row.setClickable(true);
+            row.setFocusable(true);
+            AppMotion.pressFeedback(row);
+
+            LinearLayout column = AppUi.column(this);
+            TextView name = AppUi.text(this, file.getName(), 12, AppUi.TEXT);
+            name.setTypeface(AppUi.MEDIUM);
+            name.setMaxLines(1);
+            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            column.addView(name);
+            TextView meta = AppUi.mono(this, sizeLabel((int) file.length()), 9.5f, AppUi.DIM);
+            meta.setPadding(0, dp(3), 0, 0);
+            meta.setMaxLines(1);
+            column.addView(meta);
+            row.addView(column, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            TextView load = AppUi.chip(this, rescue ? "选入" : "载入", AppUi.ACCENT, 0x1FC9F451);
+            row.addView(load);
+
+            TextView remove = AppUi.mono(this, "删除", 10, AppUi.ERROR);
+            remove.setPadding(dp(9), dp(7), dp(4), dp(7));
+            remove.setClickable(true);
+            remove.setContentDescription("删除 " + file.getName());
+            remove.setOnClickListener(view -> confirmDeleteFirmware(file));
+            LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, -2);
+            removeParams.setMargins(dp(6), 0, 0, 0);
+            removeParams.gravity = Gravity.CENTER_VERTICAL;
+            row.addView(remove, removeParams);
+
+            row.setOnClickListener(view -> {
+                if (rescue) {
+                    loadLocalFirmware(rescueTft, true, file);
+                } else {
+                    askLoadDownloaded(file);
+                }
+            });
+            host.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            if (index < count - 1) {
+                host.addView(AppUi.space(this, 6));
+            }
+        }
+    }
+
+    /** 固定“可见 rows 行”高度的竖向列表框，超出靠框内滚动。 */
+    private View fixedListBox(LinearLayout host, int rows) {
+        LabScrollView box = new LabScrollView(this);
+        box.addView(host, new LinearLayout.LayoutParams(-1, -2));
+        return box;
+    }
+
+    /** 条目少时框跟着矮，最多占 5 行；多了就框内滚动。 */
+    private void resizeListBox(LinearLayout host, int count) {
+        View box = host == downloadedHost ? downloadedBox
+                : (host == rescueDownloadedHost ? rescueDownloadedBox : null);
+        if (box == null) return;
+        android.view.ViewGroup.LayoutParams params = box.getLayoutParams();
+        if (params == null) return;
+        int height = count <= 0
+                ? android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                : dp(LIST_ROW_DP * Math.min(count, DOWNLOADED_ROWS));
+        if (params.height != height) {
+            params.height = height;
+            box.setLayoutParams(params);
+        }
+    }
+
+    private void confirmDeleteAllFirmware() {
+        java.util.List<java.io.File> files = FirmwareRepository.downloaded(this);
+        if (files.isEmpty()) {
+            status("没有已下载的固件");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("删除全部固件")
+                .setMessage("将删除 data/firmware 里的 " + files.size() + " 个固件副本。"
+                        + "已经载入到写入槽的数据不受影响。")
+                .setPositiveButton("全部删除", (dialog, which) -> {
+                    int removed = 0;
+                    for (java.io.File file : files) {
+                        if (file.delete()) removed++;
+                    }
+                    status("已删除 " + removed + " 个固件");
+                    renderDownloaded();
+                    renderDownloadedInto(rescueDownloadedHost, true);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmDeleteFirmware(final java.io.File file) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除固件")
+                .setMessage(file.getName() + "\n\n只删除 data/firmware 里的这份副本，"
+                        + "已经载入到写入槽的数据不受影响。")
+                .setPositiveButton("删除", (dialog, which) -> {
+                    final String name = file.getName();
+                    if (file.delete()) {
+                        status("已删除 " + name);
+                        renderDownloaded();
+                        renderDownloadedInto(rescueDownloadedHost, true);
+                    } else {
+                        status("删除失败：" + name);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void askLoadDownloaded(final java.io.File file) {
+        new AlertDialog.Builder(this)
+                .setTitle(file.getName())
+                .setMessage("载入到哪个写入槽？")
+                .setPositiveButton("DIS", (dialog, which) -> loadLocalFirmware(false, false, file))
+                .setNeutralButton("TFT", (dialog, which) -> loadLocalFirmware(true, false, file))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void loadLocalFirmware(final boolean tft, final boolean rescue, final java.io.File file) {
+        status("正在读取 " + file.getName() + " …");
+        new Thread(() -> {
+            try {
+                byte[] bytes = readAllFile(file);
+                if (bytes.length == 0) throw new IOException("文件为空");
+                String sha = sha256(bytes);
+                runOnUiThread(() -> {
+                    applyFirmware(tft, rescue, file.getName(), bytes, sha);
+                    renderDownloaded();
+                    renderDownloadedInto(rescueDownloadedHost, true);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> status("读取失败：" + safeMessage(error)));
+            }
+        }, "local-firmware").start();
+    }
+
+    private byte[] readAllFile(java.io.File file) throws IOException {
+        try (InputStream input = new java.io.FileInputStream(file)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            return output.toByteArray();
+        }
+    }
+
+    private View createFirmwareCard(boolean tft) {
+        LinearLayout card = AppUi.column(this);
+        card.setPadding(dp(4), dp(6), dp(4), dp(12));
+
+        LinearLayout head = AppUi.row(this);
+        head.addView(AppUi.label(this, tft ? "TFT · 仪表屏 0x23" : "DIS · 控制器 0x01"),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView transport = AppUi.mono(this, tft ? "WIFI / BLE" : "BLE ONLY", 10, AppUi.DIM);
+        head.addView(transport);
+        card.addView(head);
+
+        TextView fileName = AppUi.text(this, "未选择文件", 15, AppUi.TEXT);
+        fileName.setTypeface(AppUi.MEDIUM);
+        fileName.setPadding(0, dp(10), 0, 0);
+        fileName.setMaxLines(1);
+        fileName.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.addView(fileName);
+
+        TextView meta = AppUi.mono(this, "—", 10, AppUi.DIM);
+        meta.setPadding(0, dp(5), 0, 0);
+        meta.setMaxLines(2);
+        card.addView(meta);
+
+        card.addView(AppUi.space(this, 14));
+
+        LinearLayout actions = AppUi.row(this);
+        LabActionButton pick = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_file, false);
+        pick.setText("选择文件");
+        pick.setOnClickListener(view -> pickFirmware(tft, false));
+        noChevron(pick);
+        LinearLayout.LayoutParams pickParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        pickParams.setMargins(0, 0, dp(8), 0);
+        actions.addView(pick, pickParams);
+
+        LabActionButton write = new LabActionButton(this, LabActionButton.MODE_TILE, 0, true);
+        write.setText(tft ? "写入 TFT" : "写入 DIS");
+        write.setOnClickListener(view -> confirmFirmwareOta(tft));
+        noChevron(write);
+        actions.addView(write, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(actions);
+
+        if (tft) {
+            tftFileNameView = fileName;
+            tftFileMetaView = meta;
+            tftPickButton = pick;
+            tftWriteButton = write;
+        } else {
+            disFileNameView = fileName;
+            disFileMetaView = meta;
+            disPickButton = pick;
+            disWriteButton = write;
+        }
+        return card;
+    }
+
+    private View createConsole() {
+        LinearLayout console = AppUi.column(this);
+        console.setPadding(dp(16), dp(13), dp(16), dp(14));
+        console.setBackground(AppUi.shape(this, AppUi.SURFACE, AppUi.BORDER, 16));
+
+        LinearLayout line = AppUi.row(this);
+        statusLineView = AppUi.text(this, "待命", 13, AppUi.TEXT);
+        statusLineView.setMaxLines(2);
+        statusLineView.setEllipsize(TextUtils.TruncateAt.END);
+        line.addView(statusLineView, new LinearLayout.LayoutParams(0, -2, 1f));
+        progressPercentView = AppUi.mono(this, "", 16, AppUi.ACCENT);
+        line.addView(progressPercentView);
+        console.addView(line);
+
+        progressBar = new UiProgressView(this);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(6));
+        barParams.topMargin = dp(11);
+        progressBar.setLayoutParams(barParams);
+
+        progressDetailView = AppUi.mono(this, "", 10, AppUi.DIM);
+        progressDetailView.setPadding(0, dp(9), 0, 0);
+
+        progressBlock = AppUi.column(this);
+        progressBlock.addView(progressBar);
+        progressBlock.addView(progressDetailView);
+        progressBlock.setVisibility(View.GONE);
+        console.addView(progressBlock);
+
+        console.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        return console;
+    }
+
+    // ------------------------------------------------------------ scan + link
+
+    private void startScan(boolean unfiltered) {
+        if (otaInProgress) {
+            status("写入进行中，请稍候。");
+            return;
+        }
+        if (!hasBlePermissions()) {
+            activeScanUnfiltered = unfiltered;
+            requestPermissions(blePermissions(), REQ_BLE_PERMISSIONS);
+            return;
+        }
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            status("请先打开系统蓝牙。");
+            return;
+        }
+        if (scanning) stopScan();
+        scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) {
+            status("蓝牙扫描器不可用。");
+            return;
+        }
+        scanHits.clear();
+        scanning = true;
+        activeScanUnfiltered = unfiltered;
+        renderHits();
+        status(unfiltered ? "扫描全部 BLE 设备…" : "正在扫描九号仪表…");
+        log("\n[SCAN] start unfiltered=" + unfiltered);
+        try {
+            scanner.startScan(null, scanSettings(), scanCallback);
+        } catch (SecurityException error) {
+            scanning = false;
+            status("扫描被系统拒绝，请检查蓝牙权限。");
+            return;
+        }
+        handler.removeCallbacks(finishScanRunnable);
+        handler.postDelayed(finishScanRunnable, SCAN_WINDOW_MS);
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    private static ScanSettings scanSettings() {
+        return new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                .build();
+    }
+
+    private void stopScan() {
+        handler.removeCallbacks(finishScanRunnable);
+        if (scanner != null) {
+            try {
+                scanner.stopScan(scanCallback);
+            } catch (SecurityException ignored) {
+            }
+        }
+        scanning = false;
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    private void finishScan() {
+        if (!scanning) return;
+        stopScan();
+        List<ScanHit> candidates = visibleHits();
+        log("[SCAN] done hits=" + scanHits.size() + " candidates=" + candidates.size());
+        if (rescueActive) {
+            ScanHit target = findRescueHit();
+            if (target != null) {
+                connectForRescue(target);
+            } else {
+                abortRescue("没有找到 SN 为 " + rescueSn + " 的设备，请确认车辆已开机并靠近。");
+            }
+            return;
+        }
+        if (!activeScanUnfiltered && candidates.size() == 1) {
+            ScanHit only = candidates.get(0);
+            status("仅发现 1 台车辆，自动连接。");
+            connectTo(only);
+            return;
+        }
+        if (candidates.isEmpty()) {
+            status(activeScanUnfiltered ? "未发现 BLE 设备，可重试。" : "未发现九号仪表，试试“全部设备”。");
+        } else {
+            status("扫描完成 · 选择一台设备建立连接");
+        }
+        renderHits();
+    }
+
+    private final ScanCallback scanCallback = new ScanCallback() {
+        @Override public void onScanResult(int callbackType, ScanResult result) {
+            BluetoothDevice device = result.getDevice();
+            if (device == null) return;
+            String name = result.getScanRecord() == null ? null : result.getScanRecord().getDeviceName();
+            if (name == null || name.trim().isEmpty()) {
+                try {
+                    name = device.getName();
+                } catch (SecurityException ignored) {
+                }
+            }
+            String trimmed = name == null || name.trim().isEmpty() ? null : name.trim();
+            ScanHit existing = scanHits.get(device.getAddress());
+            if (trimmed == null && existing != null) trimmed = existing.advertisedName;
+            ScanHit hit = new ScanHit(device, trimmed, result.getRssi());
+            boolean changed = existing == null
+                    || existing.advertisedName == null
+                    || !existing.advertisedName.equals(hit.advertisedName);
+            scanHits.put(device.getAddress(), hit);
+            if (changed) {
+                runOnUiThread(() -> {
+                    renderHits();
+                    checkRescueHit();
+                });
+            }
+        }
+
+        @Override public void onBatchScanResults(List<ScanResult> results) {
+            for (ScanResult result : results) {
+                onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, result);
+            }
+        }
+
+        @Override public void onScanFailed(int errorCode) {
+            runOnUiThread(() -> {
+                scanning = false;
+                handler.removeCallbacks(finishScanRunnable);
+                status("扫描启动失败，错误码 " + errorCode);
+                updateConnectionUi(client.isAuthenticated());
+            });
+        }
+    };
+
+    private List<ScanHit> visibleHits() {
+        List<ScanHit> list = new ArrayList<>();
+        for (ScanHit hit : scanHits.values()) {
+            if (activeScanUnfiltered || hit.isVehicleCandidate()) list.add(hit);
+        }
+        list.sort((left, right) -> {
+            boolean leftPaired = PairedDeviceStore.isPaired(this, left.device.getAddress(), left.advertisedName);
+            boolean rightPaired = PairedDeviceStore.isPaired(this, right.device.getAddress(), right.advertisedName);
+            if (leftPaired != rightPaired) return leftPaired ? -1 : 1;
+            return Integer.compare(right.rssi, left.rssi);
+        });
+        return list;
+    }
+
+    private void renderHits() {
+        if (deviceListContainer == null) return;
+        deviceListContainer.removeAllViews();
+        List<ScanHit> hits = visibleHits();
+        if (deviceHintView != null) {
+            int pairedHits = 0;
+            for (ScanHit hit : hits) {
+                if (PairedDeviceStore.isPaired(this, hit.device.getAddress(), hit.advertisedName)) pairedHits++;
+            }
+            if (scanning) deviceHintView.setText("扫描中 · " + hits.size() + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
+            else if (hits.isEmpty()) deviceHintView.setText("等待扫描");
+            else deviceHintView.setText(hits.size() + " 台" + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
+        }
+        if (hits.isEmpty()) {
+            TextView empty = AppUi.text(this,
+                    scanning ? "正在搜索附近车辆…" : "暂无设备 · 点上方按钮开始扫描",
+                    12.5f, AppUi.DIM);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(12), dp(20), dp(12), dp(20));
+            deviceListContainer.addView(empty);
+            if (deviceListScroll != null) {
+                deviceListScroll.getLayoutParams().height = -2;
+                deviceListScroll.requestLayout();
+            }
+            return;
+        }
+        for (ScanHit hit : hits) {
+            deviceListContainer.addView(createHitRow(hit));
+        }
+        if (deviceListScroll != null) {
+            deviceListScroll.getLayoutParams().height = dp(287);
+            deviceListScroll.requestLayout();
+            deviceListScroll.scrollTo(0, 0);
+        }
+    }
+
+    private View createHitRow(ScanHit hit) {
+        boolean active = connectedAddress != null && connectedAddress.equals(hit.device.getAddress());
+        boolean paired = PairedDeviceStore.isPaired(this, hit.device.getAddress(), hit.advertisedName);
+        LinearLayout row = AppUi.row(this);
+        row.setPadding(dp(12), dp(11), dp(12), dp(11));
+        row.setMinimumHeight(dp(56));
+        row.setBackground(AppUi.shape(this, active ? AppUi.SURFACE_ALT : (paired ? 0x0FC9F451 : 0x00000000),
+                active ? 0xFF3A4527 : (paired ? 0x66C9F451 : 0), 12));
+        row.setClickable(true);
+        row.setFocusable(true);
+        AppMotion.pressFeedback(row);
+
+        String model = VehicleModelCatalog.scanLabel(hit.advertisedName);
+        LinearLayout column = AppUi.column(this);
+        TextView title = AppUi.text(this, model != null ? model : (hit.advertisedName == null ? "未命名设备" : hit.advertisedName),
+                14, active ? AppUi.ACCENT : AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        column.addView(title);
+        String serial = hit.advertisedName == null ? hit.shortAddress() : hit.advertisedName;
+        TextView meta = AppUi.mono(this, serial + " · " + hit.rssi + " dBm", 10, AppUi.MUTED);
+        meta.setPadding(0, dp(4), 0, 0);
+        column.addView(meta);
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        if (paired && !active) {
+            TextView pairedTag = AppUi.chip(this, "已配对", AppUi.ACCENT, 0x1FC9F451);
+            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(-2, -2);
+            tagLp.rightMargin = dp(8);
+            tagLp.gravity = Gravity.CENTER_VERTICAL;
+            row.addView(pairedTag, tagLp);
+        }
+
+        TextView action = AppUi.chip(this, active ? "已连接" : "连接",
+                active ? AppUi.ACCENT : AppUi.TEXT,
+                active ? 0x1FC9F451 : AppUi.SURFACE_ALT);
+        row.addView(action);
+
+        row.setOnClickListener(view -> {
+            if (otaInProgress) {
+                status("写入进行中，请稍候。");
+                return;
+            }
+            connectTo(hit);
+        });
+        return row;
+    }
+
+    private void rememberPairedDevice() {
+        if (connectedAddress == null || connectedAddress.isEmpty()) return;
+        String serial = connectedSerial;
+        if ((serial == null || serial.isEmpty()) && identity != null) serial = identity.serial;
+        PairedDeviceStore.remember(this, connectedAddress, serial, connectedName);
+        log("\n[PAIR] remembered " + connectedAddress + " sn=" + serial);
+        renderHits();
+    }
+
+    private void connectTo(ScanHit hit) {
+        stopScan();
+        connectedAddress = hit.device.getAddress();
+        connectedName = hit.advertisedName;
+        connectedSerial = null;
+        identity = null;
+        pairingInProgress = false;
+        client.connect(hit.device, hit.advertisedName);
+        String label = VehicleModelCatalog.displayName(hit.advertisedName);
+        status("正在连接 " + (label == null ? hit.shortAddress() : label) + "…");
+        log("\n[LINK] connect " + hit.device.getAddress() + " name=" + hit.advertisedName);
+        renderHits();
+        updateConnectionUi(false);
+    }
+
+    private void authenticate() {
+        if (identity == null) {
+            status("尚未读取车辆身份，请先连接。");
+            return;
+        }
+        if (client.isAuthenticated()) {
+            status("车辆已认证，可直接写入。");
+            return;
+        }
+        executePairing();
+    }
+
+    /** 序列号优先：广播名可能被截断，车辆上报的 SN 更可靠。 */
+    private String modelSource() {
+        if (connectedSerial != null && connectedSerial.length() >= 4) return connectedSerial;
+        return connectedName;
+    }
+
+    private String serialLabel() {
+        if (identity != null && identity.serial != null && !identity.serial.isEmpty()) return identity.serial;
+        return connectedSerial;
+    }
+
+    // ----------------------------------------------------------------- rescue
+
+    private void switchToRescue() {
+        selectPage(1);
+    }
+
+    private void startRescue() {
+        if (otaInProgress || rescueActive) {
+            status("已有写入或救砖流程正在进行。");
+            switchToRescue();
+            return;
+        }
+        switchToRescue();
+        String sn = rescueSnInput == null ? "" : rescueSnInput.getText().toString().trim().toUpperCase(Locale.US);
+        if (!sn.matches("[A-Z0-9]{12,16}")) {
+            status("请先输入设备序列号（14 位字母数字）。");
+            return;
+        }
+        byte[] firmware = rescueTft ? tftFirmware : disFirmware;
+        if (firmware == null) {
+            status("请先选择 " + (rescueTft ? "TFT" : "DIS") + " 固件文件。");
+            return;
+        }
+        if (!hasBlePermissions()) {
+            pendingRescueStart = true;
+            requestPermissions(blePermissions(), REQ_BLE_PERMISSIONS);
+            return;
+        }
+        rescueSn = sn;
+        prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
+        rescueActive = true;
+        log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
+                + " size=" + firmware.length);
+        updateConnectionUi(client.isAuthenticated());
+
+        if (connectedAddress != null && sn.equals(connectedSerial)) {
+            if (client.isAuthenticated()) {
+                status("已连接 " + sn + " · 直接写入");
+                beginRescueFlash();
+            } else {
+                status("正在自动配对 " + sn + "…");
+                beginRescuePairing();
+            }
+            return;
+        }
+        ScanHit hit = findRescueHit();
+        if (hit != null) {
+            connectForRescue(hit);
+            return;
+        }
+        status("正在查找 SN " + sn + " 的仪表…");
+        startScan(false);
+    }
+
+    private ScanHit findRescueHit() {
+        if (rescueSn == null) return null;
+        for (ScanHit hit : scanHits.values()) {
+            if (matchesRescueName(hit)) return hit;
+        }
+        return null;
+    }
+
+    private boolean matchesRescueName(ScanHit hit) {
+        if (hit == null || hit.advertisedName == null || rescueSn == null) return false;
+        String name = hit.advertisedName.trim().toUpperCase(Locale.US);
+        return name.equals(rescueSn) || name.startsWith(rescueSn);
+    }
+
+    private void checkRescueHit() {
+        if (!rescueActive || connectedAddress != null) return;
+        ScanHit hit = findRescueHit();
+        if (hit == null) return;
+        stopScan();
+        connectForRescue(hit);
+    }
+
+    private void connectForRescue(ScanHit hit) {
+        status("已找到 " + rescueSn + " · 建立连接…");
+        connectTo(hit);
+    }
+
+    private void beginRescuePairing() {
+        if (identity == null) {
+            abortRescue("未读取到车辆身份，救砖已停止。");
+            return;
+        }
+        pairingInProgress = true;
+        updateConnectionUi(false);
+        status("自动配对中 · 请在 60 秒内按下车辆按键");
+        client.pair(identity).whenComplete((key16, error) -> runOnUiThread(() -> {
+            pairingInProgress = false;
+            if (error != null) {
+                abortRescue("配对失败：" + safeMessage(error));
+                return;
+            }
+            updateConnectionUi(true);
+        }));
+    }
+
+    private void beginRescueFlash() {
+        if (!client.isAuthenticated()) {
+            abortRescue("认证未完成，未写入。");
+            return;
+        }
+        byte[] firmware = rescueTft ? rescueTftFirmware : rescueDisFirmware;
+        String name = rescueTft ? rescueTftFileName : rescueDisFileName;
+        if (firmware == null) {
+            abortRescue("救砖槽位没有固件，请重新选择。");
+            return;
+        }
+        status("救砖写入开始 · 请保持车辆通电并靠近仪表");
+        log("[RESCUE] flashing " + (rescueTft ? "TFT" : "DIS") + " " + name
+                + " size=" + firmware.length);
+        if (rescueTft) {
+            startTftOta(firmware, name);
+        } else {
+            startDisOta(firmware, name);
+        }
+    }
+
+    private void abortRescue(String reason) {
+        rescueActive = false;
+        pairingInProgress = false;
+        status(reason);
+        log("[RESCUE] abort " + reason);
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    private void stopTftTransfer() {
+        if (!otaInProgress || !currentOtaIsTft) {
+            status(currentOtaIsTft ? "当前没有进行中的写入。" : "DIS 写入不支持中途停止。");
+            return;
+        }
+        if (tftStopRequested) {
+            status("已请求停止，正在等待链路断开…");
+            return;
+        }
+        tftStopRequested = true;
+        status("正在停止 TFT 写入…");
+        log("[OTA] stop requested");
+        updateConnectionUi(client.isAuthenticated());
+        if (wifiOtaInProgress) tftWifiOtaClient.cancel();
+        if (client.isOtaInProgress()) client.abortTftOta();
+    }
+
+    private void executePairing() {
+        pairingInProgress = true;
+        updateConnectionUi(false);
+        status("等待车辆按键确认…");
+        client.pair(identity).whenComplete((key16, error) -> runOnUiThread(() -> {
+            pairingInProgress = false;
+            if (error != null) {
+                status("配对失败：" + safeMessage(error));
+                log("[PAIR] failed " + safeMessage(error));
+                updateConnectionUi(client.isAuthenticated());
+                return;
+            }
+            updateConnectionUi(true);
+            status("配对成功 · 已认证，可写入固件");
+        }));
+    }
+
+    // --------------------------------------------------------------- firmware
+
+    private void pickFirmware(boolean tft, boolean rescue) {
+        if (otaInProgress) {
+            status("写入进行中，请稍候。");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            int request = rescue
+                    ? (tft ? REQ_PICK_TFT_RESCUE : REQ_PICK_DIS_RESCUE)
+                    : (tft ? REQ_PICK_TFT : REQ_PICK_DIS);
+            startActivityForResult(intent, request);
+        } catch (Exception error) {
+            status("无法打开文件选择器。");
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode != REQ_PICK_DIS && requestCode != REQ_PICK_TFT
+                && requestCode != REQ_PICK_DIS_RESCUE && requestCode != REQ_PICK_TFT_RESCUE) return;
+        boolean tft = requestCode == REQ_PICK_TFT || requestCode == REQ_PICK_TFT_RESCUE;
+        boolean rescue = requestCode == REQ_PICK_DIS_RESCUE || requestCode == REQ_PICK_TFT_RESCUE;
+        Uri uri = data.getData();
+        String label = queryDisplayName(uri);
+        status("正在读取并校验固件…");
+        new Thread(() -> {
+            try {
+                byte[] bytes = readAll(uri);
+                if (bytes.length == 0) throw new IOException("文件为空");
+                String sha = sha256(bytes);
+                runOnUiThread(() -> applyFirmware(tft, rescue, label, bytes, sha));
+            } catch (Exception error) {
+                runOnUiThread(() -> status("固件读取失败：" + safeMessage(error)));
+            }
+        }, "firmware-reader").start();
+    }
+
+    private void applyFirmware(boolean tft, boolean rescue, String name, byte[] bytes, String sha) {
+        if (rescue) {
+            if (tft) {
+                rescueTftFirmware = bytes;
+                rescueTftFileName = name;
+                rescueTftFirmwareSha = sha;
+            } else {
+                rescueDisFirmware = bytes;
+                rescueDisFileName = name;
+                rescueDisFirmwareSha = sha;
+            }
+            log("\n[FILE] RESCUE " + (tft ? "TFT" : "DIS") + " " + name
+                    + "\nsize=" + bytes.length + "\nsha256=" + sha);
+            updateRescueFileCard();
+            status("救砖 " + (tft ? "TFT" : "DIS") + " 固件已就绪 · 点「开始救砖」写入");
+            return;
+        }
+        if (tft) {
+            tftFirmware = bytes;
+            tftFileName = name;
+            tftFirmwareSha = sha;
+            tftFileNameView.setText(name);
+            tftFileMetaView.setText(sizeLabel(bytes.length) + "\nSHA " + shortSha(sha));
+        } else {
+            disFirmware = bytes;
+            disFileName = name;
+            disFirmwareSha = sha;
+            disFileNameView.setText(name);
+            disFileMetaView.setText(sizeLabel(bytes.length) + "\nSHA " + shortSha(sha));
+        }
+        log("\n[FILE] " + (tft ? "TFT" : "DIS") + " " + name
+                + "\nsize=" + bytes.length + "\nsha256=" + sha);
+        status((tft ? "TFT" : "DIS") + " 固件已就绪 · 可写入");
+        updateRescueFileCard();
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    private void confirmFirmwareOta(boolean tft) {
+        if (otaInProgress) {
+            status("已有写入正在进行。");
+            return;
+        }
+        byte[] firmware = tft ? tftFirmware : disFirmware;
+        String name = tft ? tftFileName : disFileName;
+        if (firmware == null) {
+            status("请先选择 " + (tft ? "TFT" : "DIS") + " 固件文件。");
+            return;
+        }
+        if (!client.isAuthenticated()) {
+            status("请先完成配对认证。");
+            return;
+        }
+        String summary = "目标  " + (tft ? "TFT 仪表屏 · 0x23" : "DIS 控制器 · 0x01")
+                + "\n文件  " + name
+                + "\n大小  " + sizeLabel(firmware.length)
+                + "\n\n写入过程中请保持车辆通电并靠近仪表。";
+        if (!tft) {
+            new AppDialog.Builder(this)
+                    .setTitle("写入 DIS 固件")
+                    .setMessage(summary)
+                    .setPositiveButton("继续", (dialog, which) -> showFinalConfirmation(false, false))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        new AppDialog.Builder(this)
+                .setTitle("写入 TFT 固件")
+                .setMessage(summary + "\n\n传输方式：Wi-Fi 更快，蓝牙兼容性更好。")
+                .setPositiveButton("Wi-Fi 高速", (dialog, which) -> showFinalConfirmation(true, true))
+                .setNeutralButton("蓝牙模式", (dialog, which) -> showFinalConfirmation(true, false))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showFinalConfirmation(boolean tft, boolean preferWifi) {
+        String target = tft ? "TFT 仪表屏" : "DIS 控制器";
+        new AppDialog.Builder(this)
+                .setTitle("二次确认")
+                .setMessage("即将向 " + target + " 写入固件。\n写错车型可能使设备无法启动，请再次确认。")
+                .setPositiveButton("确认写入", (dialog, which) -> startWrite(tft, preferWifi))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void startWrite(boolean tft, boolean preferWifi) {
+        otaInProgress = true;
+        updateConnectionUi(true);
+        if (tft) {
+            if (preferWifi) {
+                startTftWifiOta(tftFirmware, tftFileName);
+            } else {
+                startTftOta(tftFirmware, tftFileName);
+            }
+        } else {
+            startDisOta(disFirmware, disFileName);
+        }
+    }
+
+    private void startDisOta(byte[] firmware, String fileName) {
+        currentOtaIsTft = false;
+        tftStopRequested = false;
+        otaInProgress = true;
+        updateConnectionUi(client.isAuthenticated());
+        showOtaProgress(fileName, firmware.length);
+        status("DIS 写入：准备 IAP BEGIN…");
+        log("\n[DIS OTA] size=" + firmware.length + " target=0x01");
+        client.startDisOta(firmware, new VehicleBleClient.DisOtaListener() {
+            @Override public void onStage(String message) {
+                runOnUiThread(() -> {
+                    status(message);
+                    log("[DIS OTA] " + message);
+                });
+            }
+
+            @Override public void onProgress(int percent, int packetIndex, int packetCount) {
+                runOnUiThread(() -> {
+                    updateOtaProgress("DIS", percent, packetIndex, packetCount);
+                    status("DIS 写入 " + percent + "%  (" + packetIndex + "/" + packetCount + ")");
+                });
+            }
+        }).whenComplete((unused, error) -> runOnUiThread(() -> {
+            if (error == null) {
+                otaInProgress = false;
+                tftStopRequested = false;
+                updateConnectionUi(true);
+                finishOtaProgress(true, "完成 · IAP CRC 已通过");
+                status("DIS 写入完成，校验通过。");
+                log("[DIS OTA] completed");
+                backupAfterFlash(firmware, fileName, "DIS", rescueActive);
+                rescueActive = false;
+            } else {
+                finishTftWithError("DIS", error);
+            }
+        }));
+    }
+
+    private void startTftOta(byte[] firmware, String fileName) {
+        currentOtaIsTft = true;
+        tftStopRequested = false;
+        otaInProgress = true;
+        updateConnectionUi(client.isAuthenticated());
+        showOtaProgress(fileName, firmware.length);
+        status("TFT 写入：准备 IAP BEGIN…");
+        log("\n[TFT OTA] size=" + firmware.length + " target=0x23 mode=ble");
+        client.startTftOta(firmware, new VehicleBleClient.TftOtaListener() {
+            @Override public void onStage(String message) {
+                runOnUiThread(() -> {
+                    status(message);
+                    log("[TFT OTA] " + message);
+                });
+            }
+
+            @Override public void onProgress(int percent, int packetIndex, int packetCount) {
+                runOnUiThread(() -> {
+                    updateOtaProgress("TFT", percent, packetIndex, packetCount);
+                    status("TFT 写入 " + percent + "%  (" + packetIndex + "/" + packetCount + ")");
+                });
+            }
+        }).whenComplete((unused, error) -> runOnUiThread(() -> {
+            if (error == null) {
+                otaInProgress = false;
+                tftStopRequested = false;
+                updateConnectionUi(true);
+                finishOtaProgress(true, "完成 · IAP RESET 已发送");
+                status("TFT 写入完成，仪表将自动重启。");
+                log("[TFT OTA] completed");
+                backupAfterFlash(firmware, fileName, "TFT", rescueActive);
+                rescueActive = false;
+            } else {
+                finishTftWithError("TFT", error);
+            }
+        }));
+    }
+
+    /** 写完自动备份一份到 data/flash_backup 或 data/rescue_backup，并更新首页提示。 */
+    private void backupAfterFlash(byte[] firmware, String name, String kind, boolean rescue) {
+        java.io.File backup = FlashVault.record(this, firmware, name, kind, rescue);
+        if (backup != null) {
+            log("[BACKUP] " + (rescue ? FlashVault.DIR_RESCUE : FlashVault.DIR_FLASH) + "/" + backup.getName());
+            status(kind + " 完成 · 已备份 " + backup.getName());
+        } else {
+            log("[BACKUP] failed · " + kind + " " + name);
+        }
+        renderFlashHint();
+        renderRescueHint();
+    }
+
+    private void renderFlashHint() {
+        if (flashHintView == null) return;
+        FlashVault.Record latest = FlashVault.latest(this);
+        if (latest == null) {
+            flashHintView.setTextColor(AppUi.DIM);
+            flashHintView.setText("暂无刷写记录 · 刷完自动备份到 data/" + FlashVault.DIR_FLASH);
+            return;
+        }
+
+        SpannableStringBuilder builder = new SpannableStringBuilder();
+
+        // 第一行：类型 + 时间 + 备份份数
+        String head = (latest.rescue ? "最近救砖 · " : "最近刷写 · ") + latest.kind
+                + " · " + new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(latest.time))
+                + " · 点击载入";
+        builder.append(head);
+        builder.setSpan(new ForegroundColorSpan(latest.rescue ? AppUi.WARN : AppUi.DIM),
+                0, head.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        // 第二行：固件名高亮
+        builder.append("\n");
+        int start = builder.length();
+        builder.append(latest.name);
+        builder.setSpan(new ForegroundColorSpan(AppUi.ACCENT), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new RelativeSizeSpan(1.06f), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        // 第三行：来源文件名 + 备份位置
+        builder.append("\n");
+        String tail = "备份 " + FlashVault.count(this, latest.rescue) + "/" + FlashVault.MAX_BACKUPS
+                + " 份 · 共 " + FlashVault.history(this).size() + " 条记录 · data/"
+                + (latest.rescue ? FlashVault.DIR_RESCUE : FlashVault.DIR_FLASH);
+        int tailStart = builder.length();
+        builder.append(tail);
+        builder.setSpan(new ForegroundColorSpan(AppUi.DIM), tailStart, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        flashHintView.setTextColor(AppUi.INFO);
+        flashHintView.setText(builder);
+    }
+
+    private void renderRescueHint() {
+        if (rescueHintView == null) return;
+        FlashVault.Record latest = null;
+        int total = 0;
+        for (FlashVault.Record record : FlashVault.history(this)) {
+            if (!record.rescue) continue;
+            total++;
+            if (latest == null) latest = record;
+        }
+        if (latest == null) {
+            rescueHintView.setTextColor(AppUi.DIM);
+            rescueHintView.setText("暂无救砖刷写记录 · 刷完自动备份到 data/" + FlashVault.DIR_RESCUE);
+            return;
+        }
+
+        SpannableStringBuilder builder = new SpannableStringBuilder();
+        String head = "最近救砖 · " + latest.kind
+                + " · " + new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(latest.time))
+                + " · 点击载入";
+        builder.append(head);
+        builder.setSpan(new ForegroundColorSpan(AppUi.WARN), 0, head.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        builder.append("\n");
+        int start = builder.length();
+        builder.append(latest.name);
+        builder.setSpan(new ForegroundColorSpan(AppUi.ACCENT), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new RelativeSizeSpan(1.06f), start, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        builder.append("\n");
+        String tail = "备份 " + FlashVault.count(this, true) + "/" + FlashVault.MAX_BACKUPS
+                + " 份 · 共 " + total + " 条记录 · data/" + FlashVault.DIR_RESCUE;
+        int tailStart = builder.length();
+        builder.append(tail);
+        builder.setSpan(new ForegroundColorSpan(AppUi.DIM), tailStart, builder.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        rescueHintView.setTextColor(AppUi.INFO);
+        rescueHintView.setText(builder);
+    }
+
+    private void showRescueHistory() {
+        java.util.List<FlashVault.Record> all = FlashVault.history(this);
+        java.util.List<FlashVault.Record> records = new java.util.ArrayList<>();
+        for (FlashVault.Record record : all) {
+            if (record.rescue) records.add(record);
+        }
+        if (records.isEmpty()) {
+            status("还没有救砖刷写记录。");
+            return;
+        }
+        int size = Math.min(records.size(), 6);
+        String[] labels = new String[size];
+        for (int index = 0; index < size; index++) {
+            labels[index] = records.get(index).label();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("救砖刷写记录 · 载入当前类型")
+                .setItems(labels, (dialog, which) -> askLoadRescueBackup(records.get(which)))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void askLoadRescueBackup(final FlashVault.Record record) {
+        final java.io.File file = FlashVault.backupFile(this, record);
+        if (file == null) {
+            status("这条记录没有备份文件（可能已被新的备份挤掉）。");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(record.name)
+                .setMessage("载入到救砖 " + (rescueTft ? "TFT · 仪表屏" : "DIS · 控制器") + " 槽？\n"
+                        + record.label())
+                .setPositiveButton("载入", (dialog, which) -> loadBackupFile(rescueTft, true, file, record.name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showFlashHistory() {
+        final List<FlashVault.Record> records = FlashVault.history(this);
+        if (records.isEmpty()) {
+            status("还没有刷写记录，刷完一次会自动备份。");
+            return;
+        }
+        int size = Math.min(records.size(), 6);
+        String[] labels = new String[size];
+        for (int index = 0; index < size; index++) {
+            labels[index] = records.get(index).label();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("刷写记录 · 点一条载入")
+                .setItems(labels, (dialog, which) -> askLoadBackup(records.get(which)))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void askLoadBackup(final FlashVault.Record record) {
+        final java.io.File file = FlashVault.backupFile(this, record);
+        if (file == null) {
+            status("这条记录没有备份文件（可能已被新的备份挤掉）。");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(record.name)
+                .setMessage("从备份载入到哪个槽？\n" + record.label())
+                .setPositiveButton("DIS", (dialog, which) -> loadBackupFile(false, false, file, record.name))
+                .setNeutralButton("TFT", (dialog, which) -> loadBackupFile(true, false, file, record.name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void loadBackupFile(final boolean tft, final boolean rescue,
+                                final java.io.File file, final String name) {
+        status("正在读取备份 " + name + " …");
+        new Thread(() -> {
+            try {
+                byte[] bytes = readAllFile(file);
+                if (bytes.length == 0) throw new IOException("备份文件为空");
+                String sha = sha256(bytes);
+                runOnUiThread(() -> applyFirmware(tft, rescue, name, bytes, sha));
+            } catch (Exception error) {
+                runOnUiThread(() -> status("读取备份失败：" + safeMessage(error)));
+            }
+        }, "flash-backup").start();
+    }
+
+    private void startTftWifiOta(byte[] firmware, String fileName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingWifiFirmware = firmware;
+            pendingWifiFileName = fileName;
+            pendingWifiSha = tftFirmwareSha;
+            otaInProgress = false;
+            updateConnectionUi(client.isAuthenticated());
+            status("Wi-Fi 写入需要“附近的 Wi-Fi 设备”权限…");
+            requestPermissions(new String[]{Manifest.permission.NEARBY_WIFI_DEVICES}, REQ_WIFI_PERMISSION);
+            return;
+        }
+        wifiOtaInProgress = true;
+        currentOtaIsTft = true;
+        tftStopRequested = false;
+        otaInProgress = true;
+        updateConnectionUi(client.isAuthenticated());
+        showOtaProgress(fileName, firmware.length);
+        status("TFT Wi-Fi 写入：正在读取车机热点…");
+        log("\n[TFT WIFI OTA] reading hotspot via 0xE3/0xEB/0xEF");
+        client.readTftWifiInfo().whenComplete((wifiInfo, error) -> runOnUiThread(() -> {
+            if (error != null) {
+                fallbackToBle(firmware, fileName, error);
+                return;
+            }
+            status("热点 " + wifiInfo.ssid + " · 建立高速通道…");
+            log("[TFT WIFI OTA] ssid=" + wifiInfo.ssid + " ip=" + wifiInfo.ip
+                    + ":" + TftWifiOtaClient.TCP_PORT);
+            tftWifiOtaClient.startWifiOta(this, wifiInfo, firmware,
+                    new VehicleBleClient.TftOtaListener() {
+                        @Override public void onStage(String message) {
+                            runOnUiThread(() -> {
+                                status(message);
+                                log("[TFT WIFI OTA] " + message);
+                            });
+                        }
+
+                        @Override public void onProgress(int percent, int packetIndex, int packetCount) {
+                            runOnUiThread(() -> {
+                                updateOtaProgress("TFT Wi-Fi", percent, packetIndex, packetCount);
+                                status("TFT Wi-Fi 写入 " + percent + "%  (" + packetIndex + "/" + packetCount + ")");
+                            });
+                        }
+                    }).whenComplete((unused, error2) -> runOnUiThread(() -> {
+                        if (error2 == null) {
+                            wifiOtaInProgress = false;
+                            otaInProgress = false;
+                            tftStopRequested = false;
+                            updateConnectionUi(client.isAuthenticated());
+                            finishOtaProgress(true, "完成 · Wi-Fi 校验通过并已发送重启");
+                            status("TFT Wi-Fi 写入完成，仪表将自动重启。");
+                            log("[TFT WIFI OTA] completed");
+                            backupAfterFlash(firmware, fileName, "TFT", false);
+                        } else {
+                            wifiOtaInProgress = false;
+                            fallbackToBle(firmware, fileName, error2);
+                        }
+                    }));
+        }));
+    }
+
+    private void fallbackToBle(byte[] firmware, String fileName, Throwable error) {
+        wifiOtaInProgress = false;
+        otaInProgress = false;
+        updateConnectionUi(client.isAuthenticated());
+        String message = safeMessage(error);
+        finishOtaProgress(false, "Wi-Fi 未完成 · " + message);
+        log("[TFT WIFI OTA] failed " + message);
+        if (isFinishing() || isDestroyed() || !client.isAuthenticated()) return;
+        new AppDialog.Builder(this)
+                .setTitle("Wi-Fi 写入未完成")
+                .setMessage("原因：" + message
+                        + "\n\n如果该车型不支持热点，可改用蓝牙兼容模式继续。")
+                .setPositiveButton("改用蓝牙写入", (dialog, which) -> {
+                    otaInProgress = true;
+                    updateConnectionUi(true);
+                    startTftOta(firmware, fileName);
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void finishTftWithError(String channel, Throwable error) {
+        otaInProgress = false;
+        tftStopRequested = false;
+        rescueActive = false;
+        updateConnectionUi(client.isAuthenticated());
+        String message = safeMessage(error);
+        finishOtaProgress(false, "失败 · " + message);
+        status(channel + " 写入失败：" + message);
+        log("[" + channel + " OTA] failed " + message);
+    }
+
+    // ---------------------------------------------------------------- progress
+
+    private void showOtaProgress(String fileName, int size) {
+        if (progressBlock == null) return;
+        progressBlock.setVisibility(View.VISIBLE);
+        progressPercentView.setText("0%");
+        progressBar.setProgress(0);
+        progressDetailView.setTextColor(AppUi.DIM);
+        progressDetailView.setText(fileName + " · " + sizeLabel(size));
+        otaProgressStartedAtMs = SystemClock.elapsedRealtime();
+        otaProgressLastAtMs = 0;
+        otaProgressLastPacket = 0;
+        otaSmoothedMsPerPacket = 0;
+    }
+
+    private void updateOtaProgress(String channel, int percent, int packetIndex, int packetCount) {
+        if (progressBlock == null) return;
+        int bounded = Math.max(0, Math.min(100, percent));
+        progressBar.setProgress(bounded);
+        progressPercentView.setText(bounded + "%");
+        progressDetailView.setText(channel + " · 块 " + packetIndex + "/" + packetCount
+                + " · " + remainingText(packetIndex, packetCount));
+    }
+
+    private String remainingText(int packetIndex, int packetCount) {
+        long now = SystemClock.elapsedRealtime();
+        if (packetCount <= 0 || packetIndex >= packetCount) {
+            otaProgressLastAtMs = now;
+            otaProgressLastPacket = packetIndex;
+            return "预计剩余 00:00";
+        }
+        if (otaProgressLastAtMs > 0 && packetIndex > otaProgressLastPacket) {
+            int completed = packetIndex - otaProgressLastPacket;
+            long elapsed = now - otaProgressLastAtMs;
+            if (elapsed > 0 && completed > 0) {
+                double sample = elapsed / (double) completed;
+                otaSmoothedMsPerPacket = otaSmoothedMsPerPacket <= 0
+                        ? sample
+                        : otaSmoothedMsPerPacket * 0.82 + sample * 0.18;
+            }
+        }
+        otaProgressLastAtMs = now;
+        otaProgressLastPacket = packetIndex;
+
+        double msPerPacket = otaSmoothedMsPerPacket;
+        if (msPerPacket <= 0 && packetIndex >= 3) {
+            long total = now - otaProgressStartedAtMs;
+            if (total > 0) msPerPacket = total / (double) packetIndex;
+        }
+        if (msPerPacket <= 0) return "预计剩余 计算中";
+        long remaining = Math.max(0L, Math.round(msPerPacket * (packetCount - packetIndex)));
+        return "预计剩余 " + formatDuration(remaining);
+    }
+
+    private static String formatDuration(long remainingMs) {
+        long totalSeconds = Math.max(1L, (remainingMs + 999L) / 1000L);
+        long hours = totalSeconds / 3600L;
+        long minutes = totalSeconds % 3600L / 60L;
+        long seconds = totalSeconds % 60L;
+        if (hours > 0) return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds);
+    }
+
+    private void finishOtaProgress(boolean success, String detail) {
+        if (progressBlock == null) return;
+        progressBlock.setVisibility(View.VISIBLE);
+        if (success) {
+            progressBar.setProgress(100);
+            progressPercentView.setText("100%");
+        } else {
+            progressPercentView.setText(progressBar.getProgress() + "%");
+        }
+        progressDetailView.setText(detail);
+        progressDetailView.setTextColor(success ? AppUi.TEXT : AppUi.ERROR);
+        handler.postDelayed(() -> {
+            if (progressBlock != null) progressBlock.setVisibility(View.GONE);
+        }, 4500L);
+    }
+
+    // ------------------------------------------------------------ connection ui
+
+    private void updateConnectionUi(boolean connected) {
+        boolean authenticated = connected && client.isAuthenticated();
+        boolean linked = connectedAddress != null && connected;
+        String chipText;
+        int chipColor;
+        int chipBg;
+        if (otaInProgress) {
+            chipText = "写入中";
+            chipColor = AppUi.WARN;
+            chipBg = 0x1FFFB44D;
+        } else if (!linked) {
+            chipText = scanning ? "扫描中" : "未连接";
+            chipColor = scanning ? AppUi.INFO : AppUi.MUTED;
+            chipBg = scanning ? 0x1F6FD3FF : 0xFF161A20;
+        } else if (authenticated) {
+            chipText = "已认证";
+            chipColor = AppUi.ACCENT;
+            chipBg = 0x1FC9F451;
+        } else {
+            chipText = pairingInProgress ? "配对中" : "待认证";
+            chipColor = AppUi.WARN;
+            chipBg = 0x1FFFB44D;
+        }
+        if (connectionChip != null) {
+            connectionChip.setText(chipText);
+            connectionChip.setTextColor(chipColor);
+            connectionChip.setBackground(AppUi.shape(this, chipBg, 0, 8));
+        }
+
+        if (heroNameView != null) {
+            if (linked) {
+                String source = modelSource();
+                String model = VehicleModelCatalog.displayName(source);
+                heroNameView.setText(model == null
+                        ? (source == null ? "九号仪表" : source)
+                        : model);
+                String serial;
+                try {
+                    serial = client.maskedSerial();
+                } catch (Exception error) {
+                    serial = "—";
+                }
+                heroMetaView.setText((TextUtils.isEmpty(serial) ? "SN —" : "SN " + serial)
+                        + " · " + maskAddress(connectedAddress));
+            } else {
+                heroNameView.setText("未连接车辆");
+                heroMetaView.setText("扫描后选择车辆建立 GATT 链路");
+            }
+        }
+        if (linkValueView != null) {
+            linkValueView.setText(!linked ? "空闲" : (authenticated ? "已就绪" : "已连接"));
+            linkValueView.setTextColor(!linked ? AppUi.DIM : (authenticated ? AppUi.ACCENT : AppUi.TEXT));
+        }
+        if (authValueView != null) {
+            authValueView.setText(authenticated ? "PASS" : (identity != null ? "待配对" : "—"));
+            authValueView.setTextColor(authenticated ? AppUi.ACCENT
+                    : (identity != null ? AppUi.WARN : AppUi.DIM));
+        }
+
+        boolean busy = otaInProgress;
+        if (scanButton != null) scanButton.setEnabled(!linked && !busy);
+        if (allDeviceButton != null) allDeviceButton.setEnabled(!busy);
+        if (pairButton != null) {
+            pairButton.setEnabled(linked && !authenticated && identity != null && !busy && !pairingInProgress);
+        }
+        if (disconnectButton != null) disconnectButton.setEnabled(linked && !busy);
+        if (disPickButton != null) disPickButton.setEnabled(!busy);
+        if (tftPickButton != null) tftPickButton.setEnabled(!busy);
+        if (disWriteButton != null) disWriteButton.setEnabled(authenticated && disFirmware != null && !busy);
+        if (tftWriteButton != null) tftWriteButton.setEnabled(authenticated && tftFirmware != null && !busy);
+        if (rescueStartButton != null) rescueStartButton.setEnabled(!busy && !rescueActive);
+        if (rescuePickButton != null) rescuePickButton.setEnabled(!busy);
+        if (rescueStopButton != null) {
+            rescueStopButton.setEnabled(currentOtaIsTft && busy && !tftStopRequested);
+        }
+        if (rescueSnInput != null) rescueSnInput.setEnabled(!busy && !rescueActive);
+        renderHits();
+    }
+
+    // ------------------------------------------------------------ client events
+
+    @Override public void onStatus(String message) {
+        runOnUiThread(() -> status(message));
+    }
+
+    @Override public void onLog(String message) {
+        runOnUiThread(() -> {
+            log("· " + message);
+        });
+    }
+
+    @Override public void onIdentity(VehicleBleClient.Identity value) {
+        runOnUiThread(() -> {
+            identity = value;
+            connectedSerial = value.serial;
+            log("\n[IDENTITY] sn=" + value.serial
+                    + " model=" + VehicleModelCatalog.displayName(modelSource())
+                    + " saved_key=" + value.savedKey
+                    + " auth_param=" + (value.authParameter == null ? 0 : value.authParameter.length) + "B");
+            updateConnectionUi(true);
+
+            if (rescueActive) {
+                if (rescueSn != null && !rescueSn.equals(value.serial)) {
+                    abortRescue("SN 不匹配：连接到的设备是 " + value.serial + "，已停止救砖。");
+                    return;
+                }
+                if (client.isAuthenticated()) {
+                    beginRescueFlash();
+                    return;
+                }
+                status("已识别 " + value.serial + " · 正在自动配对…");
+                beginRescuePairing();
+                return;
+            }
+            if (pairingInProgress) {
+                status("已读取车辆身份，等待按键确认…");
+                return;
+            }
+            status("开始配对 · 请在 60 秒内按下车辆按键");
+            executePairing();
+        });
+    }
+
+    @Override public void onAuthenticated() {
+        runOnUiThread(() -> {
+            pairingInProgress = false;
+            rememberPairedDevice();
+            updateConnectionUi(true);
+            log("\n[AUTH] ok · DIS + TFT ready");
+            if (rescueActive) {
+                beginRescueFlash();
+                return;
+            }
+            status("认证成功 · 可写入 DIS / TFT 固件");
+        });
+    }
+
+    @Override public void onDisconnected(String reason) {
+        runOnUiThread(() -> {
+            boolean wasWifi = wifiOtaInProgress;
+            if (!wasWifi) otaInProgress = false;
+            connectedAddress = null;
+            connectedName = null;
+            connectedSerial = null;
+            identity = null;
+            pairingInProgress = false;
+            tftStopRequested = false;
+            if (rescueActive && !otaInProgress) {
+                rescueActive = false;
+                status("救砖已中断：" + reason);
+            }
+            updateConnectionUi(false);
+            if (!wasWifi) status(reason);
+            log("[LINK] closed " + reason);
+            if (progressBlock != null && !wasWifi) progressBlock.setVisibility(View.GONE);
+        });
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static void noChevron(LabActionButton button) {
+        button.setCompoundDrawablesWithIntrinsicBounds(0, 0, 0, 0);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (pendingLocalFirmware != null) {
+            String name = pendingLocalFirmware;
+            boolean tft = pendingLocalFirmwareTft;
+            pendingLocalFirmware = null;
+            java.io.File file = FirmwareRepository.file(this, name);
+            if (file.isFile()) {
+                loadLocalFirmware(tft, false, file);
+            } else {
+                status("固件不存在，可能已被清理：" + name);
+            }
+        }
+        renderDownloaded();
+        renderDownloadedInto(rescueDownloadedHost, true);
+    }
+
+    @Override protected void onStop() {
+        RunLog.saveToDisk(this);
+        super.onStop();
+    }
+
+    @Override protected void onPause() {
+        persistRescueSerial();
+        super.onPause();
+    }
+
+    private void persistRescueSerial() {
+        if (rescueSnInput == null) return;
+        String value = rescueSnInput.getText().toString().trim().toUpperCase(Locale.US);
+        if (value.isEmpty()) {
+            prefs().edit().remove(PREF_RESCUE_SN).apply();
+        } else {
+            prefs().edit().putString(PREF_RESCUE_SN, value).apply();
+        }
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private void status(String message) {
+        if (statusLineView != null) statusLineView.setText(message);
+    }
+
+    private void log(String line) {
+        RunLog.add(this, line);
+    }
+
+    private void showManual() {
+        new AppDialog.Builder(this)
+                .setTitle("使用流程")
+                .setMessage("1  打开车辆电源，手机靠近仪表\n"
+                        + "2  扫描附近车辆，选择广播名（SN）\n"
+                        + "3  配对：连上后自动进行，60 秒内按下车辆按键\n"
+                        + "4  选择自备 .bin，确认后写入\n\n"
+                        + "DIS 只走蓝牙；TFT 可选 Wi-Fi 高速或蓝牙兼容模式，Wi-Fi 失败会自动提示回退。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private boolean hasBlePermissions() {
+        for (String permission : blePermissions()) {
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return false;
+        }
+        return true;
+    }
+
+    private static String[] blePermissions() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT};
+        }
+        return new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_BLE_PERMISSIONS) {
+            if (pendingRescueStart) {
+                pendingRescueStart = false;
+                if (hasBlePermissions()) {
+                    startRescue();
+                } else {
+                    status("缺少蓝牙权限，无法救砖。");
+                }
+                return;
+            }
+            if (hasBlePermissions()) {
+                startScan(activeScanUnfiltered);
+            } else {
+                status("缺少蓝牙权限，无法扫描。");
+            }
+            return;
+        }
+        if (requestCode == REQ_WIFI_PERMISSION) {
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            byte[] firmware = pendingWifiFirmware;
+            String name = pendingWifiFileName;
+            pendingWifiFirmware = null;
+            pendingWifiFileName = null;
+            if (firmware == null) return;
+            otaInProgress = true;
+            updateConnectionUi(true);
+            if (granted) {
+                startTftWifiOta(firmware, name);
+            } else {
+                status("未授权 Wi-Fi，改走蓝牙写入。");
+                startTftOta(firmware, name);
+            }
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String name = cursor.getString(index);
+                    if (!TextUtils.isEmpty(name)) return name;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String fallback = uri.getLastPathSegment();
+        return TextUtils.isEmpty(fallback) ? "firmware.bin" : fallback;
+    }
+
+    private byte[] readAll(Uri uri) throws IOException {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("无法打开文件");
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static String sha256(byte[] data) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder builder = new StringBuilder();
+        for (byte value : digest) builder.append(String.format(Locale.US, "%02x", value));
+        return builder.toString();
+    }
+
+    private static String shortSha(String sha) {
+        if (sha == null) return "—";
+        return sha.substring(0, 12) + "…" + sha.substring(sha.length() - 6);
+    }
+
+    private static String sizeLabel(int bytes) {
+        if (bytes >= 1024 * 1024) {
+            return String.format(Locale.US, "%.2f MB", bytes / 1048576.0);
+        }
+        if (bytes >= 1024) {
+            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        }
+        return bytes + " B";
+    }
+
+    private static String maskAddress(String address) {
+        if (address == null || address.length() < 5) return "—";
+        return "****" + address.substring(address.length() - 5);
+    }
+
+    private static String safeMessage(Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null) cause = cause.getCause();
+        return cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
+                getResources().getDisplayMetrics()));
+    }
+
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (scanning && scanner != null) {
+            try {
+                scanner.stopScan(scanCallback);
+            } catch (SecurityException ignored) {
+            }
+        }
+        client.close();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (otaInProgress) {
+            status("写入进行中，完成后才能退出。");
+            return;
+        }
+        new AppDialog.Builder(this)
+                .setTitle("退出控制台")
+                .setMessage("断开车辆连接并退出？")
+                .setPositiveButton("退出", (dialog, which) -> {
+                    client.disconnect();
+                    finish();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** One discovered peripheral. */
+    private static final class ScanHit {
+        final BluetoothDevice device;
+        final String advertisedName;
+        final int rssi;
+
+        ScanHit(BluetoothDevice device, String advertisedName, int rssi) {
+            this.device = device;
+            this.advertisedName = advertisedName;
+            this.rssi = rssi;
+        }
+
+        String shortAddress() {
+            String address = device.getAddress();
+            if (address == null || address.length() < 5) return "****";
+            return "****" + address.substring(address.length() - 5);
+        }
+
+        boolean isVehicleCandidate() {
+            if (advertisedName == null) return false;
+            if (advertisedName.startsWith("NBNavi")) return false;
+            return VehicleModelCatalog.isKnownSerial(advertisedName)
+                    || advertisedName.matches("^0W[A-Z0-9]{12}$");
+        }
+    }
+}

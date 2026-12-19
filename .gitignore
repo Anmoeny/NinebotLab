@@ -1,0 +1,67 @@
+# Android/Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Signing material
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# Packaged outputs
+*.apk
+*.aab
+*.ap_
+
+# Proprietary or locally obtained firmware
+app/src/main/assets/*.bin
+!app/src/main/assets/DIS_WMDLB25FKA0960_v601_blueEncrypt.bin
+!app/src/main/assets/DIS_WMDLB25FKA0960_v601_speed.bin
+!app/src/main/assets/MZ3_30_original.bin
+!app/src/main/assets/MZ3_30_speed.bin
+!app/src/main/assets/MZ3_30_speed_toggle.bin
+!app/src/main/assets/MZ3_30_TFT_v607_stock.bin
+!app/src/main/assets/MZ3_30_TFT_v607_egg.bin
+!app/src/main/assets/MMAX2_110P_stock.bin
+!app/src/main/assets/MMAX2_110P_speed.bin
+!app/src/main/assets/MMAX110_MK2_stock.bin
+!app/src/main/assets/MZMIX25_stock.bin
+!app/src/main/assets/MZMIX25_speed.bin
+!app/src/main/assets/MZMAX2025_DIS_candidate.bin
+!app/src/main/assets/TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin
+!app/src/main/assets/DIS_v601_v4_Lighting_BLE_v7_blueEncrypt.bin
+!app/src/main/assets/DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin
+!app/src/main/assets/DIS_v601_v4_Lighting_BLE_v8_Alternating_blueEncrypt.bin
+!app/src/main/assets/DIS_v601_v4_Lighting_BLE_v9_Rainbow_blueEncrypt.bin
+!app/src/main/assets/DIS_v601_v4_Lighting_BLE_v10_Rainbow_Strobe_blueEncrypt.bin
+!app/src/main/assets/FZ330_DIS_61358_stock.bin
+!app/src/main/assets/FZ330_DIS_61358_speed_v4.bin
+!app/src/main/assets/CZ90_DIS_v1323_stock.bin
+!app/src/main/assets/CZ90_DIS_v1323_speed.bin
+!app/src/main/assets/NZMIX_DIS_v314_displayv4.bin
+!app/src/main/assets/NZMIX_DIS_v314_stock.bin
+!app/src/main/assets/NZMIX_DIS_ThirdParty_PurpleStrobe.bin
+!app/src/main/assets/F90M_DIS_v2_5_11_speed.bin
+!app/src/main/assets/F90M_DIS_v2_5_11_stock.bin
+!app/src/main/assets/FZ3_110_DIS_v14_1_11_stock.bin
+!app/src/main/assets/FZ3_110_DIS_v14_1_11_speed.bin
+!app/src/main/assets/TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin
+!app/src/main/assets/VZMIX_DIS_v3_2_7_stock.bin
+!app/src/main/assets/VZMIX_DIS_v3_2_7_speed.bin
+!app/src/main/assets/MZ1_30_DIS_v2_0_4_stock.bin
+!app/src/main/assets/MZ1_30_DIS_v2_0_4_speed_kw.bin
+firmware/
+
+# Runtime and diagnostics
+captures/
+*.log
+hs_err_pid*
+replay_pid*
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
