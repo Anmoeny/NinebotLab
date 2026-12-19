@@ -32,7 +32,7 @@
 ## 新增
 
 - **救砖模式**：手输 SN，配对成功后自动写入所选固件，TFT 支持中途停止（仅 TFT 可停）
-- **固件下载**：可切换下载源（上游 `assets` / 本仓库 `firmware/`），按体积分类（全部 / DIS <1MB / TFT ≥1MB），下载到 `data/firmware`，支持多任务（最多 3 并发）、镜像重试
+- **固件下载**：下载源从仓库根目录的 `node_url.xml` 读取（下拉选择，节点名取 `name`，没有则用仓库作者名），按体积分类（全部 / DIS <1MB / TFT ≥1MB），下载到 `data/firmware`，支持多任务（最多 3 并发）、镜像重试
 - **刷写记录与自动备份**：每次写入把字节备份到 `data/flash_backup`，救砖走 `data/rescue_backup`，各留 5 份
 - **运行日志**：全局缓冲（500 行）+ `data/logs` 落盘（上限 10 个文件）+ 独立页面
 - **车型表**：内置表 + `data/vehicle_models.json` 本地增删
@@ -61,6 +61,7 @@ app/src/main/java/com/ninebot/lab/
   PairedDeviceStore     已配对设备
   RunLog                全局日志缓冲
   LabScrollView         固定高度列表框
+node_url.xml            固件下载节点清单（JSON：name + GitHub tree 地址）
 firmware/               按车型归档的本地固件（不进 App 包，只做备份）
 app/src/main/assets/
   readme.md             本文档
