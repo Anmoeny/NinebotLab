@@ -1,10 +1,10 @@
 {
-  "version": "1.5.29",
-  "version_code": 38,
-  "tag": "v1.5.29",
-  "notes": "修复固件列表偶发卡死：网络移出同步锁、缓存优先加载、超时收短",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.29/NinebotLab-1.5.29-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.29-debug.apk",
-  "apk_name": "NinebotLab-1.5.29-debug.apk",
-  "apk_size": 204175
+  "version": "1.5.30",
+  "version_code": 39,
+  "tag": "v1.5.30",
+  "notes": "修复文件名带 & 的固件解析错位（列表名字错、下载 404）",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.30/NinebotLab-1.5.30-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.30-debug.apk",
+  "apk_name": "NinebotLab-1.5.30-debug.apk",
+  "apk_size": 204423
 }

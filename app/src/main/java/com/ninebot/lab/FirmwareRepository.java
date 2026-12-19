@@ -734,10 +734,20 @@ final class FirmwareRepository {
     }
 
     private static String decode(String name) {
+        if (name == null) return null;
+        // 目录页 HTML 里 & 会被转成 &amp;，先把常见实体还原，否则带 & 的文件名下载 404
+        String raw = name.replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&#x27;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ");
         try {
-            return URLDecoder.decode(name, "UTF-8");
+            // 文件名的 + 是字面量，不能让 URLDecoder 当成空格
+            return URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8");
         } catch (Exception error) {
-            return name;
+            return raw;
         }
     }
 
