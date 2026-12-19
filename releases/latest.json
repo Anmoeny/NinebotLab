@@ -1,9 +1,9 @@
 {
-  "version": "1.5.23",
-  "tag": "v1.5.23",
-  "notes": "- 启动时检测 GitHub 最新版本，优先级高于免责声明\n- 选择更新直接下载 Release APK 并拉起系统安装器；取消记住该版本\n- 「关于」页右上角新增检测更新\n- 有新版本时首页「更多」与更多页「关于」显示小红点，进关于页后消失",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.23/NinebotLab-1.5.23-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.23-debug.apk",
-  "apk_name": "NinebotLab-1.5.23-debug.apk",
-  "apk_size": 194499
+  "version": "1.5.24",
+  "tag": "v1.5.24",
+  "notes": "- 救砖模式顶部新增「使用教程」，高亮下划线，点开是八步实机操作说明\n- 含配对窗口、写入过程、配件匹配等要点提示",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.24/NinebotLab-1.5.24-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.24-debug.apk",
+  "apk_name": "NinebotLab-1.5.24-debug.apk",
+  "apk_size": 195307
 }
