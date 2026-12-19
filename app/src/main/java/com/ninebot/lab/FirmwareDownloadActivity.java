@@ -34,6 +34,9 @@ public final class FirmwareDownloadActivity extends Activity {
     private static final String KEY_FILTER = "filter_v1";
 
     private LinearLayout listHost;
+    private ScrollView listScroll;
+    /** 当前这一屏的数据源（刷新/切换源后才换），分类只在这里面筛，不再回读缓存或联网。 */
+    private List<FirmwareRepository.Entry> currentEntries = new ArrayList<>();
     private TextView hintView;
     private TextView statusView;
     private TextView subtitleView;
@@ -96,7 +99,7 @@ public final class FirmwareDownloadActivity extends Activity {
         card.setPadding(dp(4), dp(4), dp(4), dp(4));
         listHost = AppUi.column(this);
 
-        ScrollView listScroll = new LabScrollView(this);
+        listScroll = new LabScrollView(this);
         listScroll.addView(listHost, new LinearLayout.LayoutParams(-1, -2));
         // 高度按“可见 15 行”算，屏幕放不下时退到可用高度；条目本身不截断，框内滚动看全部
         int visibleRows = 15;
@@ -218,7 +221,7 @@ public final class FirmwareDownloadActivity extends Activity {
                 filter = value;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_FILTER, value).apply();
                 buildFilterChips();
-                renderList(FirmwareRepository.cached(this, sourceId));
+                renderFiltered();
             });
             filterBar.addView(chip, params);
         }
@@ -246,10 +249,19 @@ public final class FirmwareDownloadActivity extends Activity {
         return list;
     }
 
+    /** 换一屏数据（首次进页、刷新成功、切源、下载完成）。 */
     private void renderList(List<FirmwareRepository.Entry> all) {
+        currentEntries = all == null ? new ArrayList<>() : all;
+        renderFiltered();
+    }
+
+    /** 只在 {@link #currentEntries} 上按分类筛，纯内存操作，不刷新不联网。 */
+    private void renderFiltered() {
         if (listHost == null) return;
+        final int scrollY = listScroll == null ? 0 : listScroll.getScrollY();
         listHost.removeAllViews();
         chips.clear();
+        List<FirmwareRepository.Entry> all = currentEntries;
         List<FirmwareRepository.Entry> entries = filtered(all);
         String sourceTag = FirmwareRepository.source(sourceId).label;
         if (all.isEmpty()) {
@@ -293,6 +305,10 @@ public final class FirmwareDownloadActivity extends Activity {
         TextView more = AppUi.mono(this, "共 " + count + " 个 · 列表框内上下滑动查看", 10, AppUi.DIM);
         more.setPadding(dp(12), dp(8), dp(12), dp(8));
         listHost.addView(more);
+
+        if (listScroll != null && scrollY > 0) {
+            listScroll.post(() -> listScroll.scrollTo(0, scrollY));
+        }
     }
 
     private String filterLabel() {

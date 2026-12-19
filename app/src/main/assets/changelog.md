@@ -2,6 +2,11 @@
 
 从裁剪上游 `EVWD1337/NinebotDebug` 开始，到现在的全部版本。按时间倒序。
 
+## 1.5.26 · versionCode 35
+
+- 分类筛选改为只在当前列表上筛，不再回读缓存、不触发刷新；点分类只是重排这一屏
+- 切分类时保留列表框的滚动位置，不再跳回顶部
+
 ## 1.5.25 · versionCode 34
 
 - 固件下载页新增「下载源」切换：原仓库（EVWD1337/NinebotDebug 的 assets）与我的仓库（Anmoeny/NinebotLab 的 firmware/），两个源各自缓存索引、各自拼下载地址
