@@ -1,10 +1,10 @@
 {
-  "version": "1.5.47",
-  "version_code": 56,
-  "tag": "v1.5.47",
-  "notes": "救砖模式配对成功即自动写入，不用再点开始；加去重标记避免重复启动",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.47/NinebotLab-1.5.47-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.47-debug.apk",
-  "apk_name": "NinebotLab-1.5.47-debug.apk",
-  "apk_size": 223455
+  "version": "1.5.49",
+  "version_code": 58,
+  "tag": "v1.5.49",
+  "notes": "修首次连接自动断开要连两次：连接归属改为按发起方判定，首连未拿到身份自动重连，主动断开不再自己连回",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.49/NinebotLab-1.5.49-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.49-debug.apk",
+  "apk_name": "NinebotLab-1.5.49-debug.apk",
+  "apk_size": 225215
 }
