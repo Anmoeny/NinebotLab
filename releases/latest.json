@@ -1,10 +1,10 @@
 {
-  "version": "1.5.45",
-  "version_code": 54,
-  "tag": "v1.5.45",
-  "notes": "取消密钥配对；BLE 抓包日志加固；修 TFT 写入 status=1（状态码改为从载荷首字节取）；救砖模式提速（仅救砖）；新增打开下载文件夹；固件列表改走实时目录",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.45/NinebotLab-1.5.45-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.45-debug.apk",
-  "apk_name": "NinebotLab-1.5.45-debug.apk",
-  "apk_size": 225343
+  "version": "1.5.46",
+  "version_code": 55,
+  "tag": "v1.5.46",
+  "notes": "回退救砖提速：救砖与正常刷写共用同一套连接与配对时序（MTU → 发现服务 → 3 次 × 510ms）；保留 TFT 状态解析修正、BLE 抓包加固、下载文件夹页、实时目录列表",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.46/NinebotLab-1.5.46-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.46-debug.apk",
+  "apk_name": "NinebotLab-1.5.46-debug.apk",
+  "apk_size": 223279
 }

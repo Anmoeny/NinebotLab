@@ -68,13 +68,9 @@ final class VehicleBleClient {
     private static final long DIS_PROGRESS_MIN_INTERVAL_MS = 120;
     private static final long OTA_PRIORITY_SETTLE_MS = 120;
     /** 临时配对前置握手：重复次数与间隔（原来 3 次 × 510ms，太慢）。 */
-    private static final int PAIR_PRIME_REPEATS = 2;
-    private static final long PAIR_PRIME_GAP_MS = 240L;
-    /** 正常刷写模式：保持原来的节奏，3 次 × 510ms。 */
-    private static final int PAIR_PRIME_REPEATS_SLOW = 3;
-    private static final long PAIR_PRIME_GAP_SLOW_MS = 510L;
-    private static final long PAIR_REPOST_FIRST_MS = 6000L;
-    private static final long PAIR_REPOST_GAP_MS = 6000L;
+    /** 临时配对前置握手：3 次 × 510ms（原来的节奏，未做提速）。 */
+    private static final int PAIR_PRIME_REPEATS = 3;
+    private static final long PAIR_PRIME_GAP_MS = 510L;
     private static final int DIS_BEGIN_TIMEOUT_MS = 3000;
     private static final int DIS_WRITE_TIMEOUT_MS = 5000;
     private static final int DIS_CRC_TIMEOUT_MS = 5000;
@@ -122,8 +118,6 @@ final class VehicleBleClient {
     private final Context context;
     private final Listener listener;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    private final android.os.Handler gattHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
     private final EncryptedNotificationBuffer receiveBuffer = new EncryptedNotificationBuffer();
     private final Object writeLock = new Object();
 
@@ -144,8 +138,6 @@ final class VehicleBleClient {
     private String serial;
     private boolean savedKey;
     private boolean highPrioritySet;
-    /** 仅救砖模式打开：连接与配对走极速路径，正常刷写保持原来的节奏。 */
-    private boolean fastLink;
     private long connectAtMs;
     private volatile boolean otaInProgress;
     private volatile boolean otaAbortRequested;
@@ -181,17 +173,7 @@ final class VehicleBleClient {
             listener.onStatus("正在建立 GATT 连接…");
             connectAtMs = System.currentTimeMillis();
             highPrioritySet = false;
-            if (fastLink && Build.VERSION.SDK_INT >= 26) {
-                // 直接按 LE 2M PHY 建链：配对握手少几十毫秒，刷写也更快
-                gatt = device.connectGatt(
-                        context,
-                        false,
-                        gattCallback,
-                        BluetoothDevice.TRANSPORT_LE,
-                        BluetoothDevice.PHY_LE_2M_MASK,
-                        gattHandler
-                );
-            } else if (Build.VERSION.SDK_INT >= 23) {
+            if (Build.VERSION.SDK_INT >= 23) {
                 gatt = device.connectGatt(
                         context,
                         false,
@@ -204,11 +186,6 @@ final class VehicleBleClient {
         } catch (SecurityException error) {
             handlePermissionRevoked(error);
         }
-    }
-
-    /** 救砖模式开启极速链路（2M PHY + 立即要高连接间隔 + 配对前置压缩）。 */
-    synchronized void setFastLink(boolean enabled) {
-        fastLink = enabled;
     }
 
     /** 写通道还在不在：gatt 与发送特征都要活着。 */
@@ -1663,19 +1640,9 @@ final class VehicleBleClient {
     }
 
     CompletableFuture<byte[]> pair(Identity identity) {
-        return pair(identity, false);
-    }
-
-    /**
-     * @param fast true 只在救砖模式用：前置握手 2 次 × 240ms、没应答自动补发；
-     *             false 保持原来的 3 次 × 510ms、不补发。
-     */
-    CompletableFuture<byte[]> pair(Identity identity, boolean fast) {
         if (identity == null) {
             return failedPair("vehicle identity is unavailable");
         }
-        final int repeats = fast ? PAIR_PRIME_REPEATS : PAIR_PRIME_REPEATS_SLOW;
-        final long gap = fast ? PAIR_PRIME_GAP_MS : PAIR_PRIME_GAP_SLOW_MS;
         CompletableFuture<byte[]> chain = new CompletableFuture<>();
             scheduler.execute(() -> {
                 byte[] secret = NinebotEncryption2.randomBytes(32);
@@ -1691,8 +1658,8 @@ final class VehicleBleClient {
                 Runnable[] sendAuth = new Runnable[1];
                 final int[] index = {0};
                 sendAuth[0] = () -> {
-                    if (index[0] >= repeats) {
-                        sendPairingRequest(identity, secret, chain, fast);
+                    if (index[0] >= PAIR_PRIME_REPEATS) {
+                        sendPairingRequest(identity, secret, chain);
                         return;
                     }
                     try {
@@ -1705,7 +1672,7 @@ final class VehicleBleClient {
                         return;
                     }
                     index[0]++;
-                    scheduler.schedule(sendAuth[0], gap, TimeUnit.MILLISECONDS);
+                    scheduler.schedule(sendAuth[0], PAIR_PRIME_GAP_MS, TimeUnit.MILLISECONDS);
                 };
                 listener.onStatus("正在准备临时配对…");
                 sendAuth[0].run();
@@ -1716,8 +1683,7 @@ final class VehicleBleClient {
     private void sendPairingRequest(
             Identity identity,
             byte[] secret,
-            CompletableFuture<byte[]> chain,
-            boolean fast
+            CompletableFuture<byte[]> chain
     ) {
         try {
             encryption.establishPairing(identity.authParameter);
@@ -1772,35 +1738,9 @@ final class VehicleBleClient {
             sendEncryptedRequest(concat(hex("5AA5203E045C00"), secret), request);
             listener.onStatus("配对请求已发送，请在车辆按键上确认…");
             timing("配对请求已发出");
-            if (fast) schedulePairingRepost(request, secret);
         } catch (Exception exception) {
             completeExceptionally(request, exception);
         }
-    }
-
-    /**
-     * 车辆刚上电时可能还没准备好收包：6 秒内一句应答都没有，就把配对请求再发一次，
-     * 省得用户一直干等 60 秒超时。发两次仍然没人应就交给超时处理。
-     */
-    private void schedulePairingRepost(Pending request, byte[] secret) {
-        final int[] reposted = {0};
-        final Runnable[] task = new Runnable[1];
-        task[0] = () -> {
-            if (request.future.isDone()) return;
-            if (reposted[0] >= 2) return;
-            reposted[0]++;
-            try {
-                sendEncryptedNoWait(concat(hex("5AA5203E045C00"), secret));
-                listener.onStatus("车辆暂无应答，已重发配对请求（第 " + reposted[0] + " 次）…");
-            } catch (Exception error) {
-                listener.onLog("重发配对请求失败：" + error.getMessage());
-            }
-        };
-        scheduler.schedule(() -> {
-            if (request.future.isDone()) return;
-            task[0].run();
-            scheduler.schedule(task[0], PAIR_REPOST_GAP_MS, TimeUnit.MILLISECONDS);
-        }, PAIR_REPOST_FIRST_MS, TimeUnit.MILLISECONDS);
     }
 
     private CompletableFuture<Void> authenticate(byte[] vehicleSerialBytes) {
@@ -2162,20 +2102,6 @@ final class VehicleBleClient {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     negotiatedMtu = 23;
                     timing("GATT 已连接");
-                    if (fastLink) {
-                        // 救砖：先要高速连接间隔（7.5ms），后面的 MTU、握手、配对全都快一截
-                        requestHighPriority(callbackGatt);
-                        listener.onStatus("GATT 已连接，正在发现服务…");
-                        try {
-                            if (!callbackGatt.discoverServices()) {
-                                listener.onLog("服务发现未能启动，改走 MTU 协商");
-                                requestMtuThenDiscover(callbackGatt);
-                            }
-                        } catch (SecurityException error) {
-                            handlePermissionRevoked(error);
-                        }
-                        return;
-                    }
                     listener.onStatus("GATT 已连接，正在协商 MTU…");
                     try {
                         if (!callbackGatt.requestMtu(517)) {
@@ -2278,31 +2204,6 @@ final class VehicleBleClient {
             }
         }
     };
-
-    private void requestHighPriority(BluetoothGatt target) {
-        if (target == null || Build.VERSION.SDK_INT < 21) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-        try {
-            highPrioritySet = target.requestConnectionPriority(
-                    BluetoothGatt.CONNECTION_PRIORITY_HIGH);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void requestMtuThenDiscover(BluetoothGatt target) {
-        try {
-            if (!target.requestMtu(517)) {
-                target.discoverServices();
-            }
-        } catch (SecurityException error) {
-            handlePermissionRevoked(error);
-        } catch (Exception ignored) {
-        }
-    }
 
     /** 打点：从发起连接到当前阶段的耗时，方便继续压延迟。 */
     private void timing(String stage) {
