@@ -1,10 +1,10 @@
 {
-  "version": "1.5.50",
-  "version_code": 59,
-  "tag": "v1.5.50",
-  "notes": "修首次连接自动断开要连两次；更新检测增加 raw 直链兜底，避免镜像滞后检测不到新版",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.50/NinebotLab-1.5.50-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.50-debug.apk",
-  "apk_name": "NinebotLab-1.5.50-debug.apk",
-  "apk_size": 225407
+  "version": "1.5.56",
+  "version_code": 65,
+  "tag": "v1.5.56",
+  "notes": "新增氛围灯工坊（11 个机型，含 Fz mix 2025/2026）、配置指纹与写入回显、油门读数实验",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.56/NinebotLab-1.5.56-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.56-debug.apk",
+  "apk_name": "NinebotLab-1.5.56-debug.apk",
+  "apk_size": 4070787
 }
