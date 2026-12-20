@@ -368,6 +368,20 @@ final class FirmwareRepository {
         Exception failure = null;
         List<Entry> cached = cached(context, source.id);
 
+        // 0) GitHub 目录页内嵌 JSON：仓库里一提交就能看到，新固件不会被缓存挡住
+        //    （jsDelivr 的目录页与清单都是快照，新增文件可能几天都刷不出来，qz_q80 解速包就是这么丢的）
+        try {
+            List<Entry> live = parseGitHubHtml(fetch(source.githubTree(), 8000), source);
+            if (!live.isEmpty()) {
+                live = withSizes(context, source, live);
+                lastSource = source.label + " · GitHub 目录页（实时）";
+                store(context, source, live, "");
+                return live;
+            }
+        } catch (Exception error) {
+            failure = error;
+        }
+
         // 1) CDN 目录页：跟着 @main 的实时文件走，不会像 data API 那样缓存分支快照；逐个镜像试
         for (int host = 0; host < CDN_HOSTS.length; host++) {
             try {
@@ -577,6 +591,53 @@ final class FirmwareRepository {
         }
         sort(list);
         return list;
+    }
+
+    /**
+     * GitHub 目录页不给文件大小，这里补上：先翻本地缓存，再问清单接口，
+     * 都问不到就对单个文件发一次 HEAD 取 Content-Length（通常只有新加的那几个要探）。
+     */
+    private static List<Entry> withSizes(Context context, Source source, List<Entry> live) {
+        java.util.HashMap<String, Long> known = new java.util.HashMap<>();
+        for (Entry entry : cached(context, source.id)) {
+            if (entry.size > 0) known.put(entry.name, entry.size);
+        }
+        try {
+            String sha = resolveHead(context, source);
+            String json = fetch(source.flatIndex(sha.isEmpty() ? source.branch : sha), 8000);
+            for (Entry entry : parseJsDelivr(json, source)) {
+                if (entry.size > 0) known.put(entry.name, entry.size);
+            }
+        } catch (Exception ignored) {
+        }
+        List<Entry> result = new ArrayList<>();
+        for (Entry entry : live) {
+            Long cachedSize = known.get(entry.name);
+            long size = cachedSize == null ? 0L : cachedSize;
+            if (size <= 0) size = headSize(source, entry.name);
+            result.add(new Entry(source, entry.name, size));
+        }
+        return result;
+    }
+
+    /** 只发 HEAD，拿不到就返回 0（界面显示 —，不影响下载）。 */
+    private static long headSize(Source source, String name) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(source.rawFile(name)).openConnection();
+            connection.setRequestMethod("HEAD");
+            connection.setConnectTimeout(6000);
+            connection.setReadTimeout(6000);
+            connection.setRequestProperty("User-Agent", USER_AGENT);
+            connection.setInstanceFollowRedirects(true);
+            if (connection.getResponseCode() != 200) return 0L;
+            long length = connection.getContentLengthLong();
+            return length > 0 ? length : 0L;
+        } catch (Exception error) {
+            return 0L;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     private static boolean isBin(String name) {

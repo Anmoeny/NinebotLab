@@ -30,6 +30,18 @@ public final class ApkFileProvider extends ContentProvider {
         return dir;
     }
 
+    /** content://…/firmware/<文件名>：下载文件夹里的固件。 */
+    static Uri firmwareUri(Context context, File file) {
+        return Uri.parse("content://" + AUTHORITY + "/firmware/" + Uri.encode(file.getName()));
+    }
+
+    static String firmwareMime(String name) {
+        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".bin")) return "application/octet-stream";
+        if (lower.endsWith(".zip")) return "application/zip";
+        return "*/*";
+    }
+
     /** content://…/share/<文件名>：分享导出文件用。 */
     static Uri shareUri(Context context, File file) {
         return Uri.parse("content://" + AUTHORITY + "/share/" + Uri.encode(file.getName()));
@@ -37,6 +49,11 @@ public final class ApkFileProvider extends ContentProvider {
 
     private File resolve(Uri uri) {
         List<String> segments = uri.getPathSegments();
+        if (segments.size() == 2 && "firmware".equals(segments.get(0))) {
+            String name = segments.get(1);
+            if (name == null || name.contains("..") || name.contains("/")) return null;
+            return new File(FirmwareRepository.dir(getContext()), name);
+        }
         if (segments.size() == 2 && "share".equals(segments.get(0))) {
             String name = segments.get(1);
             if (name == null || name.contains("..")) return null;
@@ -64,6 +81,7 @@ public final class ApkFileProvider extends ContentProvider {
             String lower = name.toLowerCase(java.util.Locale.US);
             if (lower.endsWith(".zip")) return "application/zip";
             if (lower.endsWith(".log") || lower.endsWith(".txt")) return "text/plain";
+            if (lower.endsWith(".bin")) return "application/octet-stream";
         }
         return "application/vnd.android.package-archive";
     }

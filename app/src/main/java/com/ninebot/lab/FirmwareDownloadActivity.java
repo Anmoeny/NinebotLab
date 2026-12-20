@@ -2,6 +2,7 @@ package com.ninebot.lab;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -98,6 +99,13 @@ public final class FirmwareDownloadActivity extends Activity {
         bar.setPadding(0, 0, 0, dp(6));
         hintView = AppUi.mono(this, FirmwareRepository.source(this, sourceId).hint(), 10, AppUi.DIM);
         bar.addView(hintView, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView folderButton = AppUi.chip(this, "打开下载文件夹", AppUi.INFO, 0x1F6FD3FF);
+        folderButton.setOnClickListener(view ->
+                startActivity(new Intent(this, FirmwareFolderActivity.class)));
+        LinearLayout.LayoutParams folderParams = new LinearLayout.LayoutParams(-2, -2);
+        folderParams.rightMargin = dp(8);
+        bar.addView(folderButton, folderParams);
 
         refreshButton = AppUi.button(this, "刷新列表", false);
         refreshButton.setOnClickListener(view -> refresh(false, true));

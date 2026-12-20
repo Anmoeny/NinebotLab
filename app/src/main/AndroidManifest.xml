@@ -87,6 +87,10 @@
             android:name=".AdvancedSettingsActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+        <activity
+            android:name=".FirmwareFolderActivity"
+            android:exported="false" />
+
         <provider
             android:name=".ApkFileProvider"
             android:authorities="com.ninebot.lab.apk"

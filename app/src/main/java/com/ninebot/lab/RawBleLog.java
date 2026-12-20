@@ -28,6 +28,9 @@ final class RawBleLog {
     private static File pending;
     private static long written;
     private static int lines;
+    private static int frames;
+    private static long lastFlushAt;
+    private static boolean truncated;
 
     private RawBleLog() {
     }
@@ -41,6 +44,9 @@ final class RawBleLog {
     /** 会话开始：开关关着就什么都不做。 */
     static synchronized void start(Context context) {
         end(context);
+        truncated = false;
+        frames = 0;
+        lastFlushAt = 0;
         if (context == null || !AdvancedOptions.rawBle(context)) return;
         try {
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -48,27 +54,79 @@ final class RawBleLog {
             writer = new BufferedWriter(new OutputStreamWriter(
                     new FileOutputStream(pending, true), StandardCharsets.UTF_8));
             written = 0;
-            lines = 1;
-            writer.write("# NinebotLab BLE 抓包 · "
-                    + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()));
-            writer.newLine();
-            writer.flush();
+            lines = 0;
+            writeHeader(context);
         } catch (Exception error) {
             closeQuietly();
             pending = null;
         }
     }
 
+    private static void writeHeader(Context context) {
+        if (writer == null) return;
+        try {
+            writer.write("# NinebotLab BLE 抓包 · "
+                    + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()));
+            writer.newLine();
+            writer.write("# App " + appVersion(context));
+            writer.newLine();
+            writer.write("# 格式：时间 TX/RX cmd=命令 idx=序号位 plen=载荷长度 status=载荷首字节 data=前若干字节");
+            writer.newLine();
+            writer.flush();
+            lines = 3;
+        } catch (Exception error) {
+            closeQuietly();
+        }
+    }
+
+    private static String appVersion(Context context) {
+        try {
+            return context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0).versionName;
+        } catch (Exception error) {
+            return "?";
+        }
+    }
+
+    /** 会话内的关键事件：连接、MTU、断开原因等，直接写注释行。 */
+    static synchronized void note(Context context, String text) {
+        if (writer == null || text == null) return;
+        try {
+            writer.write("# " + text);
+            writer.newLine();
+            writer.flush();
+        } catch (Exception error) {
+            closeQuietly();
+        }
+    }
+
     /** 收到一帧就调一次；这里只进缓冲，界面不动。 */
     static synchronized void append(Context context, String line) {
         if (writer == null || pending == null || line == null) return;
-        if (written > MAX_BYTES) return;
+        if (written > MAX_BYTES) {
+            if (!truncated) {
+                truncated = true;
+                try {
+                    writer.write("# 已达单份上限 " + (MAX_BYTES / 1024 / 1024) + "MB，后续帧不再记录");
+                    writer.newLine();
+                    writer.flush();
+                } catch (Exception error) {
+                    closeQuietly();
+                }
+            }
+            return;
+        }
         try {
             writer.write(line);
             writer.newLine();
             written += line.length() + 1;
             lines++;
-            if (lines % 40 == 0) writer.flush();
+            frames++;
+            long now = System.currentTimeMillis();
+            if (now - lastFlushAt >= 1000L) {
+                lastFlushAt = now;
+                writer.flush();
+            }
         } catch (Exception error) {
             closeQuietly();
         }
@@ -89,7 +147,7 @@ final class RawBleLog {
         pending = null;
         if (temp == null) return;
         try {
-            if (lines <= 0 || !temp.isFile() || temp.length() == 0) {
+            if (frames <= 0 || !temp.isFile() || temp.length() == 0) {
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();
                 return;
@@ -118,7 +176,13 @@ final class RawBleLog {
         for (File file : all) {
             if (!file.isFile()) continue;
             String name = file.getName();
-            if (name.startsWith("ble-") || name.startsWith("pending-")) list.add(file);
+            if (!name.startsWith("ble-") && !name.startsWith("pending-")) continue;
+            if (file.length() <= 0) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                continue;
+            }
+            list.add(file);
         }
         list.sort(new Comparator<File>() {
             @Override public int compare(File left, File right) {
@@ -142,7 +206,9 @@ final class RawBleLog {
         File[] all = dir(context).listFiles();
         if (all == null) return list;
         for (File file : all) {
-            if (file.isFile() && file.getName().startsWith("ble-")) list.add(file);
+            if (file.isFile() && file.getName().startsWith("ble-") && file.length() > 0) {
+                list.add(file);
+            }
         }
         list.sort(new Comparator<File>() {
             @Override public int compare(File left, File right) {

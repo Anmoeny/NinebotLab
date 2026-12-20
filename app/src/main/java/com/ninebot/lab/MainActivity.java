@@ -164,6 +164,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean rescueTft;
     private boolean rescueActive;
     private String rescueSn;
+    private String rescueAddress;
+    private ScanHit rescueLastHit;
+    private int rescueReconnects;
     private boolean pendingRescueStart;
     private boolean currentOtaIsTft;
     private boolean tftStopRequested;
@@ -1108,6 +1111,41 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
     }
 
+    private static final int RESCUE_MAX_RECONNECTS = 6;
+    private static final long RESCUE_RECONNECT_DELAY_MS = 400L;
+
+    private final Runnable retryRescueConnectRunnable = this::retryRescueConnect;
+
+    /** 救砖中途掉线：不扫全表，直接按记下的地址连回去，越快越好。 */
+    private void retryRescueConnect() {
+        if (!rescueActive || otaInProgress) return;
+        if (connectedAddress != null) return;
+        if (!bluetoothReady()) {
+            status("蓝牙已关闭，救砖已停止");
+            rescueActive = false;
+            return;
+        }
+        ScanHit cached = rescueLastHit;
+        if (cached == null && rescueAddress != null) {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter != null) {
+                try {
+                    // 设备名要用来派生 Encryption2 初始密钥，车刚上电时可能还读不到，先用 SN 兜住
+                    cached = new ScanHit(adapter.getRemoteDevice(rescueAddress), rescueSn, -100);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (cached != null) {
+            log("[RESCUE] reconnect " + rescueAddress);
+            status("正在重连 " + rescueSn + "…");
+            connectForRescue(cached);
+            return;
+        }
+        status("重新扫描 " + rescueSn + "…");
+        startScan(false);
+    }
+
     private void finishScan() {
         if (!scanning) return;
         stopScan();
@@ -1294,6 +1332,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         connectedSerial = null;
         identity = null;
         pairingInProgress = false;
+        // 极速链路只在救砖流程里用，正常刷写保持原来的连接与配对节奏
+        client.setFastLink(rescueActive);
         client.connect(hit.device, hit.advertisedName);
         String label = VehicleModelCatalog.displayName(hit.advertisedName);
         status("正在连接 " + (label == null ? hit.shortAddress() : label) + "…");
@@ -1361,6 +1401,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         rescueSn = sn;
         prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
         rescueActive = true;
+        client.setFastLink(true);
+        rescueReconnects = 0;
+        rescueLastHit = null;
         log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
                 + " size=" + firmware.length);
         updateConnectionUi(client.isAuthenticated());
@@ -1409,6 +1452,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void connectForRescue(ScanHit hit) {
         status("已找到 " + rescueSn + " · 建立连接…");
+        rescueAddress = hit.device.getAddress();
+        rescueLastHit = hit;
         connectTo(hit);
     }
 
@@ -1424,7 +1469,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         pairingInProgress = true;
         updateConnectionUi(false);
         status("自动配对中 · 请在 60 秒内按下车辆按键");
-        client.pair(identity).whenComplete((key16, error) -> runOnUiThread(() -> {
+        client.pair(identity, true).whenComplete((key16, error) -> runOnUiThread(() -> {
             pairingInProgress = false;
             if (error != null) {
                 abortRescue("配对失败：" + safeMessage(error));
@@ -1457,6 +1502,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void abortRescue(String reason) {
         rescueActive = false;
+        client.setFastLink(false);
         pairingInProgress = false;
         status(reason);
         log("[RESCUE] abort " + reason);
@@ -2286,6 +2332,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             wifiStopRequested = false;
             if (stoppedByUser) {
                 rescueActive = false;
+                client.setFastLink(false);
+            } else if (rescueActive && !otaInProgress
+                    && rescueReconnects < RESCUE_MAX_RECONNECTS) {
+                // 车辆刚上电/刚重启时链路会掉一次，这里自动抢回来，不用用户重新点开始
+                rescueReconnects++;
+                status("链路断开（" + reason + "）· 第 " + rescueReconnects
+                        + " 次自动重连，请保持车辆开机");
+                handler.removeCallbacks(retryRescueConnectRunnable);
+                handler.postDelayed(retryRescueConnectRunnable, RESCUE_RECONNECT_DELAY_MS);
             } else if (rescueActive && !otaInProgress) {
                 rescueActive = false;
                 status("救砖已中断：" + reason);
@@ -2349,6 +2404,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override protected void onPause() {
         persistRescueSerial();
+        RawBleLog.flush();
         super.onPause();
     }
 
