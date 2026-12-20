@@ -165,6 +165,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean rescueActive;
     private String rescueSn;
     private String rescueAddress;
+    private boolean rescueFlashStarted;
     private boolean pendingRescueStart;
     private boolean currentOtaIsTft;
     private boolean tftStopRequested;
@@ -1362,6 +1363,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         rescueSn = sn;
         prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
         rescueActive = true;
+        rescueFlashStarted = false;
         log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
                 + " size=" + firmware.length);
         updateConnectionUi(client.isAuthenticated());
@@ -1433,10 +1435,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 return;
             }
             updateConnectionUi(true);
+            if (rescueActive && !otaInProgress) {
+                // 配对一成功就直接写，不用再点一次开始
+                beginRescueFlash();
+            }
         }));
     }
 
     private void beginRescueFlash() {
+        if (rescueFlashStarted || otaInProgress) return;
+        if (!rescueActive) return;
         if (!client.isAuthenticated()) {
             abortRescue("认证未完成，未写入。");
             return;
@@ -1447,6 +1455,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             abortRescue("救砖槽位没有固件，请重新选择。");
             return;
         }
+        rescueFlashStarted = true;
         status("救砖写入开始 · 请保持车辆通电并靠近仪表");
         log("[RESCUE] flashing " + (rescueTft ? "TFT" : "DIS") + " " + name
                 + " size=" + firmware.length);
@@ -1459,6 +1468,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void abortRescue(String reason) {
         rescueActive = false;
+        rescueFlashStarted = false;
         pairingInProgress = false;
         status(reason);
         log("[RESCUE] abort " + reason);

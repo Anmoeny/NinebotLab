@@ -1,10 +1,10 @@
 {
-  "version": "1.5.46",
-  "version_code": 55,
-  "tag": "v1.5.46",
-  "notes": "回退救砖提速：救砖与正常刷写共用同一套连接与配对时序（MTU → 发现服务 → 3 次 × 510ms）；保留 TFT 状态解析修正、BLE 抓包加固、下载文件夹页、实时目录列表",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.46/NinebotLab-1.5.46-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.46-debug.apk",
-  "apk_name": "NinebotLab-1.5.46-debug.apk",
-  "apk_size": 223279
+  "version": "1.5.47",
+  "version_code": 56,
+  "tag": "v1.5.47",
+  "notes": "救砖模式配对成功即自动写入，不用再点开始；加去重标记避免重复启动",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.47/NinebotLab-1.5.47-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.47-debug.apk",
+  "apk_name": "NinebotLab-1.5.47-debug.apk",
+  "apk_size": 223455
 }
