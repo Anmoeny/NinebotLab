@@ -179,6 +179,11 @@ final class VehicleBleClient {
         }
     }
 
+    /** 写通道还在不在：gatt 与发送特征都要活着。 */
+    synchronized boolean isLinked() {
+        return gatt != null && tx != null;
+    }
+
     boolean isAuthenticated() {
         return authenticated;
     }
@@ -1002,48 +1007,59 @@ final class VehicleBleClient {
                         + "，共 " + packetCount + " 包"
         );
 
+        boolean safeMode = AdvancedOptions.tftSafeMode(context);
+        int windowSize = safeMode ? 1 : responsePacketCount;
+        if (safeMode) {
+            otaListener.onStage("兼容模式：逐包等待确认（慢速，但更稳）");
+        }
+        listener.onLog("[TFT] BEGIN 应答 " + rawHex(beginResponse));
+
         int retryCount = 0;
         int lastPercent = -1;
         while (packetIndex < packetCount) {
             checkTftAbort();
-            int offset = packetIndex * TFT_IAP_LENGTH;
-            int length = Math.min(TFT_IAP_LENGTH, firmware.length - offset);
-            byte[] chunk = Arrays.copyOfRange(firmware, offset, offset + length);
-            boolean needResponse = !newProtocol
-                    || responsePacketCount == 0
-                    || (packetIndex + 1) % responsePacketCount == 0
-                    || packetIndex == packetCount - 1;
-            int indexField = !newProtocol
-                    ? packetIndex & 0xFF
-                    : responsePacketCount > 0 ? packetIndex % responsePacketCount : 0;
-
+            int batchEnd = Math.min(packetCount, packetIndex + Math.max(1, windowSize));
             int ackStatus = 0;
             int acknowledgedIndex = packetIndex;
-            if (needResponse) {
-                int minimumAckIndex = newProtocol && responsePacketCount > 0
-                        ? Math.max(0, packetIndex - responsePacketCount + 1)
-                        : packetIndex;
+            byte[] lastAckFrame = null;
+
+            if (!newProtocol || windowSize <= 1) {
+                // 逐包确认：发一包等一包
                 byte[] response = sendBoardIapAndWait(
                         TFT_BOARD_ID,
                         CMD_IAP_WRITE,
-                        indexField & 0xFF,
-                        chunk,
+                        (newProtocol ? 0 : packetIndex & 0xFF),
+                        chunkAt(firmware, packetIndex),
                         TFT_WRITE_TIMEOUT_MS,
                         "TFT IAP WRITE " + packetIndex,
-                        minimumAckIndex
+                        newProtocol ? packetIndex : -1
                 );
-                ackStatus = response[6] & 0xFF;
-                byte[] responseData = iapPayload(response);
-                if (responseData.length >= 4) {
-                    acknowledgedIndex = readIntLe(responseData, 0);
-                }
+                lastAckFrame = response;
+                ackStatus = iapAckStatus(response);
+                int idx = ackIndex(iapPayload(response));
+                acknowledgedIndex = idx >= packetIndex ? idx : packetIndex;
             } else {
-                sendBoardIapNoWait(
+                // 窗口模式：窗口内前面的包连发，最后一包等「累计确认」再判成败
+                for (int i = packetIndex; i < batchEnd - 1; i++) {
+                    sendBoardIapNoWait(TFT_BOARD_ID, CMD_IAP_WRITE,
+                            (i % windowSize) & 0xFF, chunkAt(firmware, i));
+                }
+                int last = batchEnd - 1;
+                byte[] response = sendBoardIapAndWait(
                         TFT_BOARD_ID,
                         CMD_IAP_WRITE,
-                        indexField & 0xFF,
-                        chunk
+                        (last % windowSize) & 0xFF,
+                        chunkAt(firmware, last),
+                        TFT_WRITE_TIMEOUT_MS,
+                        "TFT IAP WRITE " + last,
+                        -1
                 );
+                lastAckFrame = response;
+                ackStatus = iapAckStatus(response);
+                int idx = ackIndex(iapPayload(response));
+                acknowledgedIndex = idx >= last ? idx : last;
+                listener.onLog("[TFT] 窗口 " + packetIndex + "-" + last
+                        + " 确认 status=" + ackStatus + " ackIndex=" + acknowledgedIndex);
             }
 
             if (ackStatus == 5 && retryCount < 3) {
@@ -1058,14 +1074,34 @@ final class VehicleBleClient {
                 continue;
             }
             if (ackStatus != 0) {
+                listener.onLog("[TFT] WRITE 被拒 status=" + ackStatus
+                        + " packet=" + packetIndex + " 应答 " + rawHex(lastAckFrame));
+                if (retryCount < 3) {
+                    retryCount++;
+                    int restart = Math.max(0, packetIndex);
+                    if (acknowledgedIndex >= 0 && acknowledgedIndex < packetIndex) {
+                        restart = acknowledgedIndex + 1;
+                    }
+                    packetIndex = Math.min(restart, packetIndex);
+                    otaListener.onStage("该批包未被接收（status=" + ackStatus + "），重发 "
+                            + packetIndex + " 起 · 第 " + retryCount + "/3 次");
+                    Thread.sleep(safeMode ? 120 : 60);
+                    continue;
+                }
                 throw new IllegalStateException(
                         "TFT IAP WRITE 失败，status=" + ackStatus
                                 + "，packet=" + packetIndex
+                                + (ackStatus == 1
+                                ? "（设备拒收这一批包：可能是丢包、MTU 偏小或固件与仪表型号不对版；"
+                                  + "可在 更多 → 高级设置 打开「TFT 逐包确认」再试）"
+                                : "")
                 );
             }
 
             retryCount = 0;
-            packetIndex++;
+            packetIndex = acknowledgedIndex >= packetIndex && acknowledgedIndex < packetCount
+                    ? Math.max(packetIndex + 1, acknowledgedIndex + 1)
+                    : packetIndex + 1;
             int percent = Math.min(99, (int) (packetIndex * 100L / packetCount));
             if (percent != lastPercent || packetIndex == packetCount) {
                 otaListener.onProgress(percent, packetIndex, packetCount);
@@ -1224,7 +1260,7 @@ final class VehicleBleClient {
                     "DIS IAP WRITE " + packetIndex,
                     -1
             );
-            int status = response[6] & 0xFF;
+            int status = iapAckStatus(response);
             if (status == 5 && retryCount < 3) {
                 retryCount++;
                 packetIndex--;
@@ -1313,6 +1349,47 @@ final class VehicleBleClient {
         }
     }
 
+    private static byte[] chunkAt(byte[] firmware, int index) {
+        int offset = index * TFT_IAP_LENGTH;
+        int length = Math.min(TFT_IAP_LENGTH, firmware.length - offset);
+        return Arrays.copyOfRange(firmware, offset, offset + length);
+    }
+
+    /**
+     * 窗口最后一包：只认「累计确认」（payload≥4）那种应答。
+     * 设备还会对每包回一条极短的确认，那种不判成败，记进日志就算。
+     */
+    private byte[] sendBoardIapWaitDetailed(int index, byte[] chunk) throws Exception {
+        Pending request = newPending(
+                frame -> frame.length >= 11
+                        && frame[3] == (TFT_BOARD_ID & 0xFF)
+                        && frame[4] == PROTOCOL2_BT_ID
+                        && isIapAckCommand(frame[5]),
+                TFT_WRITE_TIMEOUT_MS,
+                false,
+                false
+        );
+        final int[] shortAcks = {0};
+        request.interim = frame -> {
+            shortAcks[0]++;
+            listener.onLog("[TFT] 单包确认 #" + shortAcks[0] + " status=" + (frame[6] & 0xFF));
+        };
+        try {
+            sendEncryptedRequest(
+                    buildIapPlainFrame(TFT_BOARD_ID, CMD_IAP_WRITE, index & 0xFF, chunk),
+                    request
+            );
+            return request.future.get();
+        } catch (Exception error) {
+            completeExceptionally(request, error);
+            throw new IllegalStateException(
+                    "TFT 窗口确认失败：" + safeMessage(error)
+                            + (shortAcks[0] > 0
+                            ? "（只收到 " + shortAcks[0] + " 条单包确认，可在高级设置开「TFT 逐包确认」）"
+                            : ""), error);
+        }
+    }
+
     private void sendBoardIapNoWait(
             int boardId,
             int command,
@@ -1371,11 +1448,45 @@ final class VehicleBleClient {
         return readIntLe(frame, 7) >= minimumAckIndex;
     }
 
+    /**
+     * 取应答状态码。
+     * 实测车机应答：帧头第 7 字节是「序号/应答类型」位（命令应答为 0，逐包进度应答为 1），
+     * 真正的状态码在载荷首字节。之前直接把序号位当状态码，逐包确认 0x01 被误判成失败。
+     */
+    private static int iapAckStatus(byte[] frame) {
+        if (frame == null || frame.length < 7) {
+            return -1;
+        }
+        int seqField = frame[6] & 0xFF;
+        byte[] payload = iapPayload(frame);
+        if (seqField == 0) {
+            return 0;
+        }
+        if (payload.length >= 1) {
+            return payload[0] & 0xFF;
+        }
+        return seqField;
+    }
+
+    /** 从应答载荷里取已确认的包序号；拿不到就返回 -1（按顺序推进一包）。 */
+    private static int ackIndex(byte[] payload) {
+        if (payload == null) {
+            return -1;
+        }
+        if (payload.length >= 5) {
+            return readIntLe(payload, 1);
+        }
+        if (payload.length == 4) {
+            return readIntLe(payload, 0);
+        }
+        return -1;
+    }
+
     private static void requireIapSuccess(byte[] response, String stage) {
         if (response == null || response.length < 7) {
             throw new IllegalStateException(stage + " 应答过短");
         }
-        int status = response[6] & 0xFF;
+        int status = iapAckStatus(response);
         if (status != 0) {
             throw new IllegalStateException(stage + " 被设备拒绝，status=" + status);
         }
@@ -1623,6 +1734,7 @@ final class VehicleBleClient {
                         && frame[3] == 0x04
                         && frame[5] == 0x5D,
                 6000,
+                false,
                 false
         );
         request.ignoreMacMismatch = true;
@@ -1690,6 +1802,7 @@ final class VehicleBleClient {
 
     private void sendEncryptedNoWait(byte[] plain, long gattCallbackWaitMs)
             throws Exception {
+        logPlain("TX", plain);
         int requestCounter = nextCounter();
         writeWire(encryption.encryptFrame(requestCounter, plain), gattCallbackWaitMs);
     }
@@ -1704,6 +1817,7 @@ final class VehicleBleClient {
             request.requestCounter = requestCounter;
             wire = encryption.encryptFrame(requestCounter, plain);
         }
+        logPlain("TX", plain);
         writeWire(wire, 1500, request.connection);
     }
 
@@ -1888,6 +2002,7 @@ final class VehicleBleClient {
         if (plain.length < 7 || plain.length != (plain[2] & 0xFF) + 7) {
             throw new IllegalStateException("车辆响应长度字段不一致");
         }
+        logPlain("RX", plain);
         if (request.predicate.matches(plain)) {
             pending = null;
             request.timeout.cancel(false);
@@ -2144,6 +2259,22 @@ final class VehicleBleClient {
             offset += value.length;
         }
         return result;
+    }
+
+    /** 明文帧元数据写抓包文件：密文里看不出 cmd/status，这里补上。 */
+    private void logPlain(String tag, byte[] plain) {
+        if (plain == null || plain.length < 7) return;
+        if (!AdvancedOptions.rawBle(context)) return;
+        int payloadLength = plain.length - 7;
+        String statusText = payloadLength >= 1
+                ? String.format(java.util.Locale.US, "%02X", plain[6] & 0xFF)
+                : "--";
+        RawBleLog.append(context, stamp() + " " + tag + " cmd="
+                + String.format(java.util.Locale.US, "%02X", plain[5] & 0xFF)
+                + " idx=" + String.format(java.util.Locale.US, "%02X", plain[6] & 0xFF)
+                + " plen=" + payloadLength
+                + " status=" + statusText
+                + " data=" + rawHex(Arrays.copyOfRange(plain, 7, plain.length)));
     }
 
     private static String stamp() {

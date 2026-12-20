@@ -111,7 +111,8 @@ public final class RunLogActivity extends Activity {
     }
 
     private void exportBleLogs() {
-        List<File> files = RawBleLog.files(this);
+        RawBleLog.flush();
+        List<File> files = RawBleLog.filesForExport(this);
         if (files.isEmpty()) {
             if (subtitleView != null) {
                 subtitleView.setText("还没有 BLE 日志 · 断开一次车辆连接后自动生成");
@@ -138,12 +139,16 @@ public final class RunLogActivity extends Activity {
             } catch (Exception error) {
                 target = null;
             }
-            final File result = target;
+            final File result = target != null && target.length() > 0 ? target : null;
             runOnUiThread(() -> {
                 if (exportButton != null) exportButton.setEnabled(true);
                 if (result == null) {
-                    if (subtitleView != null) subtitleView.setText("导出失败 · 请稍后重试");
+                    if (subtitleView != null) subtitleView.setText("导出失败 · 压缩包是空的，请重试");
                     return;
+                }
+                if (subtitleView != null) {
+                    subtitleView.setText("已导出 " + humanSize(result.length())
+                            + " · " + files.size() + " 份会话日志");
                 }
                 try {
                     Uri uri = ApkFileProvider.shareUri(this, result);
@@ -157,6 +162,12 @@ public final class RunLogActivity extends Activity {
                 }
             });
         }, "ble-log-export").start();
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes >= 1024 * 1024) return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+        if (bytes >= 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return bytes + " B";
     }
 
     private View createHeader() {

@@ -70,7 +70,29 @@ public final class ApkFileProvider extends ContentProvider {
 
     @Override public Cursor query(Uri uri, String[] projection, String selection,
                                   String[] selectionArgs, String sortOrder) {
-        return null;
+        // 不少文件管理器/分享目标靠 query 拿大小，返回 null 会显示成 0 B
+        File file = resolve(uri);
+        String[] columns = projection != null && projection.length > 0
+                ? projection
+                : new String[]{android.provider.OpenableColumns.DISPLAY_NAME,
+                android.provider.OpenableColumns.SIZE, "_size"};
+        android.database.MatrixCursor cursor =
+                new android.database.MatrixCursor(columns);
+        if (file == null) return cursor;
+        android.database.MatrixCursor.RowBuilder row = cursor.newRow();
+        for (String column : columns) {
+            if (column == null) continue;
+            if (android.provider.OpenableColumns.DISPLAY_NAME.equals(column)
+                    || "_display_name".equals(column)) {
+                row.add(file.getName());
+            } else if (android.provider.OpenableColumns.SIZE.equals(column)
+                    || "_size".equals(column)) {
+                row.add(file.length());
+            } else {
+                row.add(null);
+            }
+        }
+        return cursor;
     }
 
     @Override public Uri insert(Uri uri, ContentValues values) {

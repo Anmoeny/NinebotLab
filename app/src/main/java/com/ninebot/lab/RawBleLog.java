@@ -48,7 +48,11 @@ final class RawBleLog {
             writer = new BufferedWriter(new OutputStreamWriter(
                     new FileOutputStream(pending, true), StandardCharsets.UTF_8));
             written = 0;
-            lines = 0;
+            lines = 1;
+            writer.write("# NinebotLab BLE 抓包 · "
+                    + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()));
+            writer.newLine();
+            writer.flush();
         } catch (Exception error) {
             closeQuietly();
             pending = null;
@@ -104,6 +108,33 @@ final class RawBleLog {
 
     static boolean hasSession() {
         return writer != null;
+    }
+
+    /** 导出用：已结束的和正在进行中的会话都算。 */
+    static List<File> filesForExport(Context context) {
+        List<File> list = new ArrayList<>();
+        File[] all = dir(context).listFiles();
+        if (all == null) return list;
+        for (File file : all) {
+            if (!file.isFile()) continue;
+            String name = file.getName();
+            if (name.startsWith("ble-") || name.startsWith("pending-")) list.add(file);
+        }
+        list.sort(new Comparator<File>() {
+            @Override public int compare(File left, File right) {
+                return Long.compare(right.lastModified(), left.lastModified());
+            }
+        });
+        return list;
+    }
+
+    /** 把正在进行的会话先 flush 一次，保证导出的内容是最新的。 */
+    static synchronized void flush() {
+        if (writer == null) return;
+        try {
+            writer.flush();
+        } catch (Exception ignored) {
+        }
     }
 
     static List<File> files(Context context) {

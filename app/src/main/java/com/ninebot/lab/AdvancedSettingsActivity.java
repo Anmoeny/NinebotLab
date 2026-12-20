@@ -84,6 +84,8 @@ public class AdvancedSettingsActivity extends Activity {
 
         body.addView(card);
         body.addView(AppUi.space(this, 12));
+        body.addView(createTftSafeCard());
+        body.addView(AppUi.space(this, 12));
 
         LinearLayout note = AppUi.card(this);
         note.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -98,12 +100,52 @@ public class AdvancedSettingsActivity extends Activity {
         return root;
     }
 
-    private void paintSwitch(boolean checked) {
-        if (rawSwitch == null) return;
-        rawSwitch.setThumbTintList(android.content.res.ColorStateList.valueOf(
+    /** TFT 写入兼容开关：逐包等确认，绕开「窗口被拒 status=1」。 */
+    private View createTftSafeCard() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout texts = AppUi.column(this);
+        TextView title = AppUi.text(this, "TFT 逐包确认（兼容模式）", 15, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        texts.addView(title);
+        TextView desc = AppUi.label(this,
+                "每发一包都等仪表确认，写入更慢但不容易出现「IAP WRITE status=1」。"
+                        + "正常写入失败时可以打开它重试。");
+        desc.setPadding(0, dp(6), 0, 0);
+        texts.addView(desc);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Switch safeSwitch = new Switch(this);
+        safeSwitch.setChecked(AdvancedOptions.tftSafeMode(this));
+        paintSwitch(safeSwitch, safeSwitch.isChecked());
+        safeSwitch.setOnCheckedChangeListener((button, checked) -> {
+            AdvancedOptions.setTftSafeMode(this, checked);
+            paintSwitch(safeSwitch, checked);
+            RunLog.add(this, checked
+                    ? "[ADV] TFT 逐包确认：已开启（慢速兼容）"
+                    : "[ADV] TFT 逐包确认：已关闭（按设备窗口批量发送）");
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.leftMargin = dp(12);
+        row.addView(safeSwitch, params);
+        card.addView(row);
+        return card;
+    }
+
+    private static void paintSwitch(Switch view, boolean checked) {
+        if (view == null) return;
+        view.setThumbTintList(android.content.res.ColorStateList.valueOf(
                 checked ? AppUi.ACCENT : AppUi.DIM));
-        rawSwitch.setTrackTintList(android.content.res.ColorStateList.valueOf(
+        view.setTrackTintList(android.content.res.ColorStateList.valueOf(
                 checked ? 0x3DC9F451 : AppUi.BORDER));
+    }
+
+    private void paintSwitch(boolean checked) {
+        paintSwitch(rawSwitch, checked);
     }
 
     private void updateHint(boolean checked) {

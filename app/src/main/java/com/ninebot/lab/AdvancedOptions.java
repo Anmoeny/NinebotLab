@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 final class AdvancedOptions {
     private static final String PREFS = "ninebot_lab_advanced";
     private static final String KEY_RAW_BLE = "raw_ble_v1";
+    private static final String KEY_TFT_SAFE = "tft_safe_mode_v1";
 
     private AdvancedOptions() {
     }
@@ -24,5 +25,16 @@ final class AdvancedOptions {
     static void setRawBle(Context context, boolean enabled) {
         if (context == null) return;
         prefs(context).edit().putBoolean(KEY_RAW_BLE, enabled).apply();
+    }
+
+    /** TFT 逐包确认：每发一包都等设备 ACK，慢但能绕开「窗口被拒 status=1」。 */
+    static boolean tftSafeMode(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_TFT_SAFE, false);
+    }
+
+    static void setTftSafeMode(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_TFT_SAFE, enabled).apply();
     }
 }
