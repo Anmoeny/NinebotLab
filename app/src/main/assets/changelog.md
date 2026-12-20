@@ -2,6 +2,10 @@
 
 从裁剪上游 `EVWD1337/NinebotDebug` 开始，到现在的全部版本。按时间倒序。
 
+## 1.5.50 · versionCode 59
+
+- 更新检测加了 raw 直链兜底：api.github.com 连不上时依次试 jsDelivr 清单、raw.githubusercontent 清单，避免镜像快照滞后导致检测不到新版本
+
 ## 1.5.49 · versionCode 58
 
 - 修「第一次连接会自动断开、要连第二次才成功」：首次连接没拿到车辆身份就断开时，会在 0.35 秒后自动重连，最多重连两次

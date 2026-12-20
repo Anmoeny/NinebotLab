@@ -1,6 +1,6 @@
 本目录存放编译好的 debug APK，对应版本见文件名。
 
-当前：`NinebotLab-1.5.49-debug.apk`（versionCode 58）
+当前：`NinebotLab-1.5.50-debug.apk`（versionCode 59）
 
 历史：`NinebotLab-1.5.23-debug.apk`（versionCode 32）
 

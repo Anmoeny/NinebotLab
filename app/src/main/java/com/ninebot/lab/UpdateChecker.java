@@ -20,6 +20,9 @@ final class UpdateChecker {
     /** api.github.com 在国内常连不上，这个镜像清单由发版脚本一起提交，作为兜底。 */
     private static final String MIRROR =
             "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/latest.json";
+    /** jsDelivr 的 @main 快照经常滞后，raw 直链总是最新的，放在最后一档兜底。 */
+    private static final String RAW =
+            "https://raw.githubusercontent.com/Anmoeny/NinebotLab/main/releases/latest.json";
     private static final String PREFS = "ninebot_lab_update";
     private static final String KEY_IGNORED = "ignored_tag";
     private static final String KEY_SEEN = "seen_tag";
@@ -54,9 +57,13 @@ final class UpdateChecker {
                 release = fetch();
             } catch (Exception failure) {
                 try {
-                    release = fetchMirror();
+                    release = fetchMirror(MIRROR);
                 } catch (Exception mirrorFailure) {
-                    error = failure.getMessage() == null ? "网络异常" : failure.getMessage();
+                    try {
+                        release = fetchMirror(RAW);
+                    } catch (Exception rawFailure) {
+                        error = failure.getMessage() == null ? "网络异常" : failure.getMessage();
+                    }
                 }
             }
             if (release != null && !isNewer(release.version)) {
@@ -128,11 +135,11 @@ final class UpdateChecker {
         }
     }
 
-    /** jsDelivr 上的兜底清单，字段由发版脚本写入。 */
-    private static Release fetchMirror() throws Exception {
+    /** 兜底清单（jsDelivr 或 raw），字段由发版脚本写入。 */
+    private static Release fetchMirror(String url) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(MIRROR).openConnection();
+            connection = (HttpURLConnection) new URL(url).openConnection();
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(10000);
             connection.setRequestProperty("User-Agent", UA);
