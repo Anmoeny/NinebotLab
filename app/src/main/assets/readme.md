@@ -32,6 +32,7 @@
 ## 新增
 
 - **救砖模式**：手输 SN，配对成功后自动写入所选固件，TFT 支持中途停止（仅 TFT 可停）
+- **氛围灯工坊**：把静态灯效配置写进 DIS 灯效底包再刷入（9+1 车型，三分区灯效 + 氮气触发 + 可选解 25 表显上限），不占用蓝牙通道
 - **固件下载**：下载源从仓库根目录的 `node_url.xml` 读取（下拉选择，节点名取 `name`，没有则用仓库作者名），按体积分类（全部 / DIS <1MB / TFT ≥1MB），下载到 `data/firmware`，支持多任务（最多 3 并发）、镜像重试
 - **刷写记录与自动备份**：每次写入把字节备份到 `data/flash_backup`，救砖走 `data/rescue_backup`，各留 5 份
 - **运行日志**：全局缓冲（500 行）+ `data/logs` 落盘（上限 10 个文件）+ 独立页面
@@ -42,14 +43,17 @@
 ## 改写
 
 - UI 全部自绘：无 AndroidX、无 Material（`AppUi` / `LabActionButton` / `UiIconView` / `MarkdownView`）
-- 首页两个页签：「连接刷写」「救砖模式」；顶部右侧「更多」（固件下载 / 运行日志 / 车型过滤 / 关于）
+- 首页三个页签：「连接刷写」「救砖模式」「氛围灯工坊」；顶部右侧「更多」（固件下载 / 运行日志 / 车型过滤 / 关于）
 - 关于页与更新日志都用 `MarkdownView` 渲染 `assets` 下的 markdown
 
 ## 结构
 
 ```
 app/src/main/java/com/ninebot/lab/
-  MainActivity          连接刷写 + 救砖 + 控制台
+  MainActivity          连接刷写 + 救砖 + 灯效工坊 + 控制台
+  LightingStudioPage    氛围灯工坊页面
+  LightingFirmwareBuilder  DIS 灯效底包打包（TEA / CRC32 / 配置块）
+  LightingStudioConfig  三区灯效配置模型
   MoreActivity          更多导航
   FirmwareDownloadActivity  固件下载
   RunLogActivity        运行日志

@@ -16,8 +16,8 @@ android {
         applicationId "com.ninebot.lab"
         minSdk 26
         targetSdk 34
-        versionCode 59
-        versionName "1.5.50"
+        versionCode 65
+        versionName "1.5.56"
     }
 
     signingConfigs {

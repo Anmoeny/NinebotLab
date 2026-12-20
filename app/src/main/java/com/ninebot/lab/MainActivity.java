@@ -131,6 +131,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private TextView rescueHintView;
     private LinearLayout downloadedHost;
     private LinearLayout rescueDownloadedHost;
+    private ScrollView lightingScroll;
+    private TextView tabLightingView;
+    private LightingStudioPage lightingStudio;
     private String downloadedSignature;
     private View updateBadge;
     private View downloadedBox;
@@ -197,6 +200,63 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         startLaunchUpdateCheck();
     }
 
+    // ------------------------------------------------------- lighting studio
+
+    private final LightingStudioPage.Host studioHost = new LightingStudioPage.Host() {
+        @Override public void studioStatus(String message) {
+            runOnUiThread(() -> status(message));
+        }
+
+        @Override public void studioLog(String line) {
+            runOnUiThread(() -> log(line));
+        }
+
+        @Override public void studioReadThrottle(LightingStudioPage.ThrottleSink sink) {
+            if (!client.isAuthenticated()) {
+                runOnUiThread(() -> sink.onFailure("车辆尚未配对"));
+                return;
+            }
+            client.readThrottleInputs().whenComplete((inputs, error) -> runOnUiThread(() -> {
+                if (error != null) sink.onFailure(safeMessage(error));
+                else sink.onSample(inputs);
+            }));
+        }
+
+        @Override public void studioWriteDis(byte[] firmware, String fileName) {
+            runOnUiThread(() -> {
+                if (otaInProgress) {
+                    status("写入进行中，请稍候。");
+                    return;
+                }
+                if (!client.isAuthenticated()) {
+                    status("请先在「连接与刷写」页连车上配对，再写入灯效固件");
+                    return;
+                }
+                selectPage(0);
+                status("已生成 " + fileName + " · 准备写入 DIS");
+                startDisOta(firmware, fileName);
+            });
+        }
+
+        @Override public void studioExportFirmware(byte[] firmware, String fileName) {
+            runOnUiThread(() -> {
+                try {
+                    java.io.File file = FirmwareRepository.file(MainActivity.this, fileName);
+                    java.io.File parent = file.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                        out.write(firmware);
+                    }
+                    renderDownloadedInto(downloadedHost, false);
+                    renderDownloadedInto(rescueDownloadedHost, true);
+                    status("已导出 " + fileName + "（" + (firmware.length / 1024) + " KB）到固件下载目录");
+                } catch (Exception failure) {
+                    status("导出失败：" + (failure.getMessage() == null ? failure.toString() : failure.getMessage()));
+                }
+            });
+        }
+    };
+
     // ------------------------------------------------------------- update gate
 
     private boolean launchGateShown;
@@ -249,8 +309,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         FrameLayout host = new FrameLayout(this);
         linkScroll = buildLinkPage();
         rescueScroll = buildRescuePage();
+        lightingStudio = new LightingStudioPage(this, studioHost);
+        lightingScroll = (ScrollView) lightingStudio.view();
         host.addView(linkScroll, new FrameLayout.LayoutParams(-1, -1));
         host.addView(rescueScroll, new FrameLayout.LayoutParams(-1, -1));
+        host.addView(lightingScroll, new FrameLayout.LayoutParams(-1, -1));
         root.addView(host, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         root.addView(createConsole());
@@ -270,9 +333,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         tabLinkView.setOnClickListener(view -> selectPage(0));
         tabRescueView = pageTab("救砖模式");
         tabRescueView.setOnClickListener(view -> selectPage(1));
+        tabLightingView = pageTab("氛围灯工坊");
+        tabLightingView.setOnClickListener(view -> selectPage(2));
 
         track.addView(tabLinkView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         track.addView(tabRescueView, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        track.addView(tabLightingView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         bar.addView(track, new LinearLayout.LayoutParams(-1, -2));
         return bar;
     }
@@ -290,21 +356,29 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private void selectPage(int index) {
         currentPage = index;
         boolean link = index == 0;
+        boolean rescue = index == 1;
+        boolean lighting = index == 2;
         if (linkScroll != null) linkScroll.setVisibility(link ? View.VISIBLE : View.GONE);
-        if (rescueScroll != null) rescueScroll.setVisibility(link ? View.GONE : View.VISIBLE);
+        if (rescueScroll != null) rescueScroll.setVisibility(rescue ? View.VISIBLE : View.GONE);
+        if (lightingScroll != null) lightingScroll.setVisibility(lighting ? View.VISIBLE : View.GONE);
         styleTab(tabLinkView, link);
-        styleTab(tabRescueView, !link);
-        if (!link) {
+        styleTab(tabRescueView, rescue);
+        styleTab(tabLightingView, lighting);
+        if (rescue) {
             updateRescueFileCard();
             renderDownloadedInto(rescueDownloadedHost, true);
             renderRescueHint();
+        }
+        if (lightingStudio != null) {
+            if (lighting) lightingStudio.onShown();
+            else lightingStudio.onHidden();
         }
         updateConnectionUi(client.isAuthenticated());
     }
 
     /** 这条链路是不是属于当前这一页。 */
     private boolean connectionVisibleHere() {
-        return connectedAddress != null && connectionIsRescue == (currentPage == 1);
+        return connectedAddress != null && currentPage != 2 && connectionIsRescue == (currentPage == 1);
     }
 
     private void styleTab(TextView tab, boolean selected) {
