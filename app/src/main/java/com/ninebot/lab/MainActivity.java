@@ -84,6 +84,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean scanning;
     private boolean activeScanUnfiltered;
     private boolean pairingInProgress;
+    /** 用户/流程主动断开时置位，避免误触发自动重连 */
+    private boolean suppressReconnect;
+    /** 最近一次发起连接的设备，用于首连失败自动重试 */
+    private ScanHit lastConnectHit;
+    /** 首连未拿到身份的自动重试次数 */
+    private int connectRetries;
     private boolean otaInProgress;
     private boolean wifiOtaInProgress;
 
@@ -166,6 +172,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private String rescueSn;
     private String rescueAddress;
     private boolean rescueFlashStarted;
+    /** 当前这条 BLE 链路是哪一页建立的：救砖页与刷写页各管各的，互不通用。 */
+    private boolean connectionIsRescue;
+    private int currentPage = 0;
     private boolean pendingRescueStart;
     private boolean currentOtaIsTft;
     private boolean tftStopRequested;
@@ -279,6 +288,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void selectPage(int index) {
+        currentPage = index;
         boolean link = index == 0;
         if (linkScroll != null) linkScroll.setVisibility(link ? View.VISIBLE : View.GONE);
         if (rescueScroll != null) rescueScroll.setVisibility(link ? View.GONE : View.VISIBLE);
@@ -289,6 +299,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             renderDownloadedInto(rescueDownloadedHost, true);
             renderRescueHint();
         }
+        updateConnectionUi(client.isAuthenticated());
+    }
+
+    /** 这条链路是不是属于当前这一页。 */
+    private boolean connectionVisibleHere() {
+        return connectedAddress != null && connectionIsRescue == (currentPage == 1);
     }
 
     private void styleTab(TextView tab, boolean selected) {
@@ -708,7 +724,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 status("写入进行中，暂不能断开。");
                 return;
             }
-            client.disconnect();
+            dropLink();
             status("正在断开…");
         });
         noChevron(disconnectButton);
@@ -1053,6 +1069,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     // ------------------------------------------------------------ scan + link
 
     private void startScan(boolean unfiltered) {
+        if (!rescueActive && connectedAddress != null && connectionIsRescue) {
+            // 救砖页连着的车不归刷写页用，先释放
+            status("正在释放救砖页的连接…");
+            dropLink();
+            handler.postDelayed(() -> {
+                if (!rescueActive) startScan(unfiltered);
+            }, 400L);
+            return;
+        }
         if (otaInProgress) {
             status("写入进行中，请稍候。");
             return;
@@ -1275,7 +1300,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 status("写入进行中，请稍候。");
                 return;
             }
-            connectTo(hit);
+            if (rescueActive) {
+                // 用户在刷写页手动连车，等于放弃救砖流程
+                rescueActive = false;
+                rescueFlashStarted = false;
+            }
+            connectTo(hit, false);
         });
         return row;
     }
@@ -1289,13 +1319,30 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         renderHits();
     }
 
+    /** 主动断开链路：标记抑制自动重连，避免重连风暴 */
+    private void dropLink() {
+        suppressReconnect = true;
+        handler.postDelayed(() -> suppressReconnect = false, 1500L);
+        client.disconnect();
+    }
+
     private void connectTo(ScanHit hit) {
+        connectTo(hit, rescueActive);
+    }
+
+    /**
+     * @param asRescue true 表示这条链路归救砖页（救砖流程发起），
+     *                 false 表示归刷写页；归属决定这条链路在哪个页面显示、走哪套流程。
+     */
+    private void connectTo(ScanHit hit, boolean asRescue) {
         stopScan();
         connectedAddress = hit.device.getAddress();
         connectedName = hit.advertisedName;
         connectedSerial = null;
         identity = null;
         pairingInProgress = false;
+        lastConnectHit = hit;
+        connectionIsRescue = asRescue;
         client.connect(hit.device, hit.advertisedName);
         String label = VehicleModelCatalog.displayName(hit.advertisedName);
         status("正在连接 " + (label == null ? hit.shortAddress() : label) + "…");
@@ -1369,7 +1416,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
         armStallWatchdog();
 
-        if (connectedAddress != null && sn.equals(connectedSerial)) {
+        if (connectedAddress != null && connectionIsRescue && sn.equals(connectedSerial)) {
             if (client.isAuthenticated()) {
                 status("已连接 " + sn + " · 直接写入");
                 beginRescueFlash();
@@ -1377,6 +1424,22 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 status("正在自动配对 " + sn + "…");
                 beginRescuePairing();
             }
+            return;
+        }
+        if (connectedAddress != null && !connectionIsRescue) {
+            // 刷写页连着的车不归救砖用，先断掉再自己连
+            status("正在释放刷写页的连接…");
+            dropLink();
+            handler.postDelayed(() -> {
+                if (!rescueActive) return;
+                ScanHit again = findRescueHit();
+                if (again != null) {
+                    connectForRescue(again);
+                } else {
+                    status("正在查找 SN " + sn + " 的仪表…");
+                    startScan(false);
+                }
+            }, 400L);
             return;
         }
         ScanHit hit = findRescueHit();
@@ -1413,7 +1476,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private void connectForRescue(ScanHit hit) {
         status("已找到 " + rescueSn + " · 建立连接…");
         rescueAddress = hit.device.getAddress();
-        connectTo(hit);
+        connectTo(hit, true);
     }
 
     private void beginRescuePairing() {
@@ -1444,7 +1507,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void beginRescueFlash() {
         if (rescueFlashStarted || otaInProgress) return;
-        if (!rescueActive) return;
+        if (!rescueActive || !connectionIsRescue) return;
         if (!client.isAuthenticated()) {
             abortRescue("认证未完成，未写入。");
             return;
@@ -1500,6 +1563,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void executePairing() {
+        if (connectionIsRescue) {
+            pairingInProgress = false;
+            status("当前链路属于救砖页 · 请在本页重新连接车辆");
+            return;
+        }
         if (!client.isLinked()) {
             pairingInProgress = false;
             status("连接已断开 · 请重新搜索并连接车辆");
@@ -2148,7 +2216,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void updateConnectionUi(boolean connected) {
         boolean authenticated = connected && client.isAuthenticated();
-        boolean linked = connectedAddress != null && connected;
+        boolean linked = connectionVisibleHere() && connected;
         String chipText;
         int chipColor;
         int chipBg;
@@ -2247,7 +2315,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     + " auth_param=" + (value.authParameter == null ? 0 : value.authParameter.length) + "B");
             updateConnectionUi(true);
 
-            if (rescueActive) {
+            if (rescueActive && connectionIsRescue) {
                 if (rescueSn != null && !rescueSn.equals(value.serial)) {
                     abortRescue("SN 不匹配：连接到的设备是 " + value.serial + "，已停止救砖。");
                     return;
@@ -2258,6 +2326,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 }
                 status("已识别 " + value.serial + " · 正在自动配对…");
                 beginRescuePairing();
+                return;
+            }
+            if (connectionIsRescue) {
+                // 救砖链路但不满足救砖条件：不往刷写流程里塞
                 return;
             }
             if (pairingInProgress) {
@@ -2272,10 +2344,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     @Override public void onAuthenticated() {
         runOnUiThread(() -> {
             pairingInProgress = false;
+            connectRetries = 0;
             rememberPairedDevice();
             updateConnectionUi(true);
             log("\n[AUTH] ok · DIS + TFT ready");
-            if (rescueActive) {
+            if (rescueActive && connectionIsRescue) {
                 beginRescueFlash();
                 return;
             }
@@ -2285,12 +2358,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override public void onDisconnected(String reason) {
         runOnUiThread(() -> {
+            boolean hadIdentity = identity != null;
+            boolean wasRescueLink = connectionIsRescue;
             boolean wasWifi = wifiOtaInProgress;
             if (!wasWifi) otaInProgress = false;
             connectedAddress = null;
             connectedName = null;
             connectedSerial = null;
             identity = null;
+            connectionIsRescue = false;
             pairingInProgress = false;
             tftStopRequested = false;
             boolean stoppedByUser = userStopRequested;
@@ -2304,6 +2380,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
             updateConnectionUi(false);
             log("[LINK] closed " + reason);
+            // 首次连接常被系统 BLE 栈/车辆侧提前掐断，未拿到身份时自动重连一次到两次
+            if (!stoppedByUser && !suppressReconnect && !hadIdentity && !wasWifi
+                    && lastConnectHit != null && connectRetries < 2) {
+                connectRetries++;
+                status("首次连接中断（" + reason + "）· 正在自动重连…");
+                log("[LINK] retry connect #" + connectRetries);
+                final ScanHit target = lastConnectHit;
+                handler.postDelayed(() -> {
+                    if (otaInProgress || lastConnectHit == null) return;
+                    connectTo(target, wasRescueLink);
+                }, 350L);
+            }
             if (stoppedByUser) {
                 finishOtaProgress(false, "已按要求停止 · 已通知仪表退出刷写");
                 status("写入已停止 · 仪表需重新刷入完整固件");
@@ -2421,6 +2509,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private final Runnable stallWatchdog = () -> {
         if (client == null) return;
         if (pairingInProgress || scanning) return;
+        if (connectedAddress != null) return;
         if (client.isOtaInProgress() || wifiOtaInProgress) return;
         if (client.isAuthenticated()) return;
         boolean changed = false;
