@@ -1,10 +1,10 @@
 {
-  "version": "1.5.71",
-  "version_code": 80,
-  "tag": "v1.5.71",
-  "notes": "密钥复用上线（默认开启、开关在首页当前车辆卡、扫描列表标密钥存在）；救砖页可手填密钥并支持免按键；密钥全零根因修复；调试台移到更多页；指纹与开关同步修正",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.71/NinebotLab-1.5.71-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.71-debug.apk",
-  "apk_name": "NinebotLab-1.5.71-debug.apk",
-  "apk_size": 4101831
+  "version": "1.5.73",
+  "version_code": 82,
+  "tag": "v1.5.73",
+  "notes": "灯效工坊：移除重复的 Fz mix 2025/2026 目标车型；顶部新增红色兼容性提示（F 通用 / M 座桶打不开 / N 锂电池故障 / 仅半彩屏）",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.73/NinebotLab-1.5.73-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.73-debug.apk",
+  "apk_name": "NinebotLab-1.5.73-debug.apk",
+  "apk_size": 4102623
 }

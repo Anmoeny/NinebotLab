@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Paint;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
@@ -86,6 +87,8 @@ final class LightingStudioPage {
         body.addView(createPortNotice());
         body.addView(AppUi.space(context, 10));
         body.addView(createIntroCard());
+        body.addView(AppUi.space(context, 10));
+        body.addView(createCompatibilityCard());
         body.addView(AppUi.space(context, 10));
 
         preview = new LightingPreviewView(context);
@@ -244,6 +247,47 @@ final class LightingStudioPage {
         });
         card.addView(link);
         return card;
+    }
+
+    /**
+     * 系列兼容性红线：红底 + 红框，进页面第一眼就能看到。
+     * 这段不是客套话——M 系列刷了座桶打不开，N 系列会报锂电池故障，都是实刷踩出来的。
+     */
+    private View createCompatibilityCard() {
+        LinearLayout card = AppUi.column(context);
+        card.setPadding(dp(14), dp(13), dp(14), dp(13));
+        // 暗红填充 + 更亮的红边框，比普通卡片粗一点，视觉上"跳"出来
+        GradientDrawable background = AppUi.shape(context, 0xFF2A1114, 0xFFFF5C5C, 18);
+        background.setStroke(AppUi.dp(context, 1.5f), 0xFFFF5C5C);
+        card.setBackground(background);
+
+        TextView title = AppUi.text(context, "⚠ 兼容性提示", 14, 0xFFFF6B6B);
+        title.setTypeface(AppUi.MEDIUM);
+        card.addView(title);
+
+        addCompatibilityLine(card, "F 系列", "理论上通用，刷前仍建议留好原厂恢复包。", 0xFFFFC9C9);
+        addCompatibilityLine(card, "M 系列", "不建议刷入 —— 会导致座桶打不开。", 0xFFFFB0B0);
+        addCompatibilityLine(card, "N 系列", "请勿刷入 —— 会导致锂电池故障。", 0xFFFF8A8A);
+
+        TextView screen = AppUi.text(context, "仅限半彩屏仪表使用。", 12, 0xFFFF6B6B);
+        screen.setTypeface(AppUi.MEDIUM);
+        screen.setPadding(0, dp(9), 0, 0);
+        card.addView(screen);
+        return card;
+    }
+
+    /** 一行「系列 + 说明」，系列名加粗占固定宽度，右侧说明自动换行。 */
+    private void addCompatibilityLine(LinearLayout card, String series, String note, int color) {
+        LinearLayout row = AppUi.row(context);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, dp(7), 0, 0);
+        TextView name = AppUi.text(context, series, 12, color);
+        name.setTypeface(AppUi.MEDIUM);
+        row.addView(name, new LinearLayout.LayoutParams(dp(56), -2));
+        TextView detail = AppUi.text(context, note, 12, 0xFFE9C9C9);
+        detail.setLineSpacing(dp(3), 1f);
+        row.addView(detail, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(row);
     }
 
     private View createIntroCard() {

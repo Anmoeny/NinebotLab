@@ -69,7 +69,6 @@ final class LightingFirmwareBuilder {
 
         /** 与别的车型共用同一份底包时，返回那句说明；独立底包返回 null。 */
         String sharedBaseNote() {
-            if ("FZMIX25_26".equals(id)) return "与 F2Z 110 Max 共用底包 · 该机型实测可正常刷入";
             if ("MZMAX2025".equals(id)) return "与 MZ MIX 25 共用底包";
             return null;
         }
@@ -166,16 +165,6 @@ final class LightingFirmwareBuilder {
                     {0x23959, 0x80, 0xB8}, {0x23A49, 0xDD, 0xE0}},
             false);
 
-    /** Fz mix 2025/2026：实车验证过可刷 F2Z 110 Max 的 DIS，因此直接沿用同一份底包与偏移。 */
-    static final ModelSpec SPEC_FZMIX25_26 = new ModelSpec(
-            "FZMIX25_26", "Fz mix 2025/2026", "FZMIX2526_DIS2401", "DIS 2401 (3.97.8739)", "RAW D3X2FCT",
-            "F2Z_110MAX_DIS_2401_lighting_v1.bin",
-            425328, 0x67594, 0x49250,
-            "ED78845F880E31B9C12B8EA8335D4D109FA57537825DE490AD9C124FB31F0C26",
-            "RAW D3X2FCT",
-            new int[][]{{0x2CF99, 0xDD, 0xE0}},
-            true);
-
     /** MZMAX2025 与 MZ MIX 25 共用同一套底包，只是名字与文件名标签不同。 */
     static final ModelSpec SPEC_MZMAX25 = new ModelSpec(
             "MZMAX2025", "MZMAX2025", "MZMAX2025_DIS315", "DIS v3.1.5", "RAW MZPROVC1",
@@ -190,7 +179,7 @@ final class LightingFirmwareBuilder {
     static final List<ModelSpec> SPECS = Collections.unmodifiableList(Arrays.asList(
             SPEC_F2Z_110, SPEC_F2Z_110MAX, SPEC_CZ90, SPEC_MZMIX25,
             SPEC_MMAX2_110P, SPEC_MMAX110_MK2, SPEC_MZ3_30, SPEC_FZ330, SPEC_FZ3_110,
-            SPEC_MZMAX25, SPEC_FZMIX25_26));
+            SPEC_MZMAX25));
 
     private static String cachedAssetName;
     private static byte[] cachedAsset;
