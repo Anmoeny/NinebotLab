@@ -427,12 +427,16 @@ public class BleConsoleActivity extends Activity {
     private View createManualSendSection() {
         LinearLayout section = AppUi.column(this);
 
+        LinearLayout labelRow = AppUi.row(this);
+        labelRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView label = AppUi.text(this, "手工发帧（明文 hex）", 11, AppUi.DIM);
         label.setTypeface(AppUi.MEDIUM);
         label.setLetterSpacing(.04f);
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-2, -2);
+        labelRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+        labelRow.addView(AppUi.mono(this, "优先于上方寄存器", 10, AppUi.DIM));
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-1, -2);
         labelParams.topMargin = dp(12);
-        section.addView(label, labelParams);
+        section.addView(labelRow, labelParams);
 
         hexInput = new EditText(this);
         hexInput.setHint("5A A5 01 3E 01 01 BD 02");
@@ -484,6 +488,10 @@ public class BleConsoleActivity extends Activity {
             } else if ("原始".equals(label)) {
                 encryptedMode = false;
             } else {
+                if (encryptedMode) {
+                    append("· 「+CRC」只对原始帧有效：加密帧尾已经带 8 字节 MAC，再补取反和会把帧写坏");
+                    return;
+                }
                 withChecksum = !withChecksum;
             }
             paintModeChips();
@@ -494,7 +502,10 @@ public class BleConsoleActivity extends Activity {
     private void paintModeChips() {
         paintChip(encryptChip, encryptedMode);
         paintChip(rawChip, !encryptedMode);
-        paintChip(crcChip, withChecksum);
+        // 加密模式下这个勾不生效（帧尾是 MAC 不是取反和），所以淡掉，别让人以为发了带 CRC 的加密帧
+        boolean crcUsable = !encryptedMode;
+        paintChip(crcChip, crcUsable && withChecksum);
+        if (crcChip != null) crcChip.setAlpha(crcUsable ? 1f : 0.4f);
     }
 
     // ---------------------------------------------------------------- 状态

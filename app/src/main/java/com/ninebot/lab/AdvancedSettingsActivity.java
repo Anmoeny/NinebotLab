@@ -87,8 +87,6 @@ public class AdvancedSettingsActivity extends Activity {
         body.addView(AppUi.space(this, 12));
         body.addView(createKeyCard());
         body.addView(AppUi.space(this, 12));
-        body.addView(createConsoleCard());
-        body.addView(AppUi.space(this, 12));
         body.addView(createTftSafeCard());
         body.addView(AppUi.space(this, 12));
 
@@ -96,41 +94,14 @@ public class AdvancedSettingsActivity extends Activity {
         note.setPadding(dp(16), dp(14), dp(16), dp(14));
         TextView warning = AppUi.label(this,
                 "提示：原始数据包只写日志、不参与解析，帧多时日志刷新会变快，"
-                        + "排查完记得关掉。日志每次退出自动存到 data/logs，最多保留 10 份。");
+                        + "排查完记得关掉。日志每次退出自动存到 data/logs，最多保留 10 份。\n\n"
+                        + "BLE 调试台已移到「更多 → BLE 调试台」。");
         note.addView(warning);
         body.addView(note);
 
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         return root;
-    }
-
-    /** BLE 调试台入口：借用首页已连好的车，直接发自定义帧。 */
-    private View createConsoleCard() {
-        LinearLayout card = AppUi.card(this);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-
-        LinearLayout row = AppUi.row(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        LinearLayout texts = AppUi.column(this);
-        TextView title = AppUi.text(this, "BLE 调试台", 15, AppUi.TEXT);
-        title.setTypeface(AppUi.MEDIUM);
-        texts.addView(title);
-        TextView desc = AppUi.label(this,
-                "向已连接的车辆发送任意十六进制帧：可走加密通道并等应答，也可原样写入。用于验证自定义命令。");
-        desc.setPadding(0, dp(6), 0, 0);
-        texts.addView(desc);
-        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
-        card.addView(row);
-
-        TextView open = AppUi.button(this, "打开调试台", false);
-        open.setOnClickListener(view -> startActivity(
-                new android.content.Intent(this, BleConsoleActivity.class)));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(42));
-        params.topMargin = dp(12);
-        card.addView(open, params);
-        return card;
     }
 
     /** 设备序列号 + 本机密钥：显示当前车 SN 与密钥指纹，并管理复用开关。 */
@@ -147,6 +118,7 @@ public class AdvancedSettingsActivity extends Activity {
         texts.addView(title);
         TextView desc = AppUi.label(this,
                 "配对成功后把这台车的 16 字节会话密码按序列号存在本机，下次连同一台车直接认证，不用按车键。"
+                        + "首页「当前车辆」卡片上也有同一个开关，两处同步。"
                         + "注意：任何客户端（含九号官方 App）只要重新配对，就会覆盖车端唯一的密码槽，"
                         + "本机这把随之失效，工具会提示并退回按键配对。");
         desc.setPadding(0, dp(6), 0, 0);

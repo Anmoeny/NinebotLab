@@ -43,6 +43,8 @@ final class PairKeyStore {
     /** 配对成功后落盘：SN 键为主，蓝牙地址只作兜底。 */
     static void save(Context context, String serial, String address, byte[] key16) {
         if (context == null || key16 == null || key16.length < 16) return;
+        // 全零 / 全 FF 不是有效会话密码；旧版本有把占位数组存进本机的记录
+        if (!isUsable(key16)) return;
         String primary = (serial == null || serial.trim().isEmpty()) ? null : snKey(serial);
         String fallback = macKey(address);
         if (primary == null && fallback == null) return;
@@ -79,23 +81,32 @@ final class PairKeyStore {
                 JSONObject all = read(context, KEY_V2);
                 if (serial != null && !serial.trim().isEmpty()) {
                     byte[] hit = parse(all.optString(snKey(serial), ""));
-                    if (hit != null) return hit;
+                    if (hit != null) {
+                        if (isUsable(hit)) return hit;
+                        all.remove(snKey(serial));
+                        write(context, KEY_V2, all);
+                    }
                     String legacyKey = serial.trim().toUpperCase(Locale.US);
                     JSONObject legacy = read(context, KEY_V1);
                     byte[] old = parse(legacy.optString(legacyKey, ""));
                     if (old != null) {
+                        legacy.remove(legacyKey);
+                        write(context, KEY_V1, legacy);
+                        if (!isUsable(old)) return null;
                         all.put(snKey(serial), toHex(old, 16));
                         trim(all);
                         write(context, KEY_V2, all);
-                        legacy.remove(legacyKey);
-                        write(context, KEY_V1, legacy);
                         return old;
                     }
                 }
                 String fallback = macKey(address);
                 if (fallback != null) {
                     byte[] hit = parse(all.optString(fallback, ""));
-                    if (hit != null) return hit;
+                    if (hit != null) {
+                        if (isUsable(hit)) return hit;
+                        all.remove(fallback);
+                        write(context, KEY_V2, all);
+                    }
                 }
                 return null;
             } catch (Exception ignored) {
@@ -106,6 +117,14 @@ final class PairKeyStore {
 
     static boolean has(Context context, String serial, String address) {
         return load(context, serial, address) != null;
+    }
+
+    /** 扫描列表用：广播名本身就是 14 位 SN 时，判断本机有没有这台车的密钥。 */
+    static boolean hasForName(Context context, String advertisedName) {
+        if (context == null || advertisedName == null) return false;
+        String value = advertisedName.trim().toUpperCase(Locale.US);
+        if (!value.matches("[A-Z0-9]{12,16}")) return false;
+        return load(context, value, null) != null;
     }
 
     /** 有车就只清这台车，没车就整库清空。 */
@@ -163,7 +182,20 @@ final class PairKeyStore {
     static String fingerprint(byte[] key16) {
         if (key16 == null || key16.length < 16) return "--";
         String hex = toHex(key16, 16).toUpperCase(Locale.US);
-        return hex.substring(0, 4) + "…" + hex.substring(12, 16);
+        return hex.substring(0, 4) + "…" + hex.substring(28, 32);
+    }
+
+    /** 全零 / 全 FF 的密钥一定是占位或脏数据，拿去认证只会白等一次超时。 */
+    static boolean isUsable(byte[] key16) {
+        if (key16 == null || key16.length < 16) return false;
+        boolean allZero = true;
+        boolean allOnes = true;
+        for (int index = 0; index < 16; index++) {
+            int value = key16[index] & 0xFF;
+            if (value != 0x00) allZero = false;
+            if (value != 0xFF) allOnes = false;
+        }
+        return !allZero && !allOnes;
     }
 
     private static void trim(JSONObject all) {

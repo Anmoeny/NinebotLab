@@ -9,6 +9,7 @@ final class AdvancedOptions {
     private static final String KEY_RAW_BLE = "raw_ble_v1";
     private static final String KEY_TFT_SAFE = "tft_safe_mode_v1";
     private static final String KEY_PAIR_REUSE = "pair_key_reuse_v1";
+    private static final String KEY_RESCUE_TUTORIAL = "rescue_tutorial_seen_v1";
 
     private AdvancedOptions() {
     }
@@ -42,14 +43,26 @@ final class AdvancedOptions {
     /**
      * 密钥复用总闸：开启后才读本机保存的会话密码，配对成功后也才落盘。
      * 关掉等于完全回到「每次按键配对」，不留残留行为。
+     * 默认开启：用户明确要「装完就能免按键」。
      */
     static boolean pairKeyReuse(Context context) {
         if (context == null) return false;
-        return prefs(context).getBoolean(KEY_PAIR_REUSE, false);
+        return prefs(context).getBoolean(KEY_PAIR_REUSE, true);
     }
 
     static void setPairKeyReuse(Context context, boolean enabled) {
         if (context == null) return;
         prefs(context).edit().putBoolean(KEY_PAIR_REUSE, enabled).apply();
+    }
+
+    /** 救砖页的教程是否已经自动弹过：只在第一次进救砖页时弹。 */
+    static boolean rescueTutorialSeen(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_RESCUE_TUTORIAL, false);
+    }
+
+    static void setRescueTutorialSeen(Context context, boolean seen) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_RESCUE_TUTORIAL, seen).apply();
     }
 }

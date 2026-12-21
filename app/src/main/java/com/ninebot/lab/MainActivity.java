@@ -29,6 +29,7 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -38,7 +39,9 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -46,6 +49,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -162,7 +166,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private ScrollView rescueScroll;
     private TextView tabLinkView;
     private TextView tabRescueView;
+    private TextView heroKeyHintView;
+    private Switch heroKeySwitch;
     private EditText rescueSnInput;
+    private EditText rescueKeyInput;
+    private TextView rescueKeyStateView;
     private TextView rescueFileView;
     private TextView rescueFileMetaView;
     private TextView rescueDisTab;
@@ -368,6 +376,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             updateRescueFileCard();
             renderDownloadedInto(rescueDownloadedHost, true);
             renderRescueHint();
+            maybeShowRescueTutorialOnce();
         }
         if (lightingStudio != null) {
             if (lighting) lightingStudio.onShown();
@@ -427,13 +436,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         body.addView(header);
 
         TextView note = AppUi.text(this,
-                "输入仪表 SN 与固件，配对成功后自动写入。适用于黑屏、卡在开机画面或上一次刷写中断的机器。",
+                "输入仪表 SN 与固件，配对成功后自动写入。适用于黑屏、卡在开机画面或上一次刷写中断的机器。\n"
+                        + "本机已存这台车密钥时，点「开始救砖」后直接给车开机即可，不用按配对键。",
                 12.5f, AppUi.MUTED);
         note.setLineSpacing(dp(4), 1f);
         body.addView(note);
         body.addView(AppUi.space(this, 12));
 
         body.addView(createSerialCard());
+        body.addView(AppUi.space(this, 10));
+        body.addView(createRescueKeyCard());
         body.addView(AppUi.space(this, 10));
         body.addView(createRescueFlashCard());
         body.addView(createRescueHistoryHint());
@@ -443,21 +455,40 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return scroll;
     }
 
+    /** 第一次进救砖页自动弹教程；之后靠右上角「使用教程」随时翻。 */
+    private void maybeShowRescueTutorialOnce() {
+        if (AdvancedOptions.rescueTutorialSeen(this)) return;
+        if (otaInProgress || rescueActive) return; // 流程已经开始，别拿弹窗挡路
+        AdvancedOptions.setRescueTutorialSeen(this, true);
+        showRescueTutorial();
+    }
+
     /** 救砖使用教程：按实机操作顺序写的一版说明。 */
     private void showRescueTutorial() {
         String message =
-                "1  打开九号仪控\n"
-                + "2  在「救砖模式」里填设备序列号（14 位，见仪表背面或车架铭牌）\n"
-                + "3  点「选择文件」\n"
-                + "4  选与你车型匹配的 TFT 固件（.bin）\n"
-                + "5  让仪表停在密码界面，别退出这一屏\n"
-                + "6  就在这个密码界面，把手机蓝牙打开\n"
-                + "7  回到 App，点「开始救砖」\n"
-                + "8  车辆开机的同时，快速连按仪表上的绿色配对键\n"
+                "先看这一条：\n"
+                + "这台车的密钥本机已经有了（首页「当前车辆」卡上开着密钥复用），"
+                + "或者你在「手动密钥」卡里填过，那就只要填 SN、选固件、点「开始救砖」，"
+                + "然后给车辆开机 —— 不用按配对键。\n"
+                + "\n"
+                + "【有密钥 · 免按键】\n"
+                + "1  在「救砖模式」里填设备序列号（14 位，见仪表背面或车架铭牌）\n"
+                + "2  点「选择文件」，选与你车型匹配的 TFT 固件（.bin）\n"
+                + "3  直接点「开始救砖」\n"
+                + "4  车辆开机 —— App 用本机密钥自动认证，认证过了马上开写\n"
+                + "\n"
+                + "【没密钥 · 按键配对】\n"
+                + "手上有密钥的话，先跳过这一段：把它粘进「手动密钥」卡、点「存到本机密钥」，就能走上面的免按键。\n"
+                + "1  填设备序列号\n"
+                + "2  选对应车型的 TFT 固件\n"
+                + "3  让仪表停在密码界面，别退出这一屏\n"
+                + "4  就在这个密码界面，把手机蓝牙打开\n"
+                + "5  回到 App，点「开始救砖」\n"
+                + "6  车辆开机的同时，快速连按仪表上的绿色配对键（窗口只有 60 秒）\n"
                 + "\n"
                 + "要点：\n"
+                + "· 免按键失败会自动退回按键配对，只是多等一次超时，流程不会卡住\n"
                 + "· 全程保持车辆通电、手机贴近仪表，写入时不要切后台或锁屏\n"
-                + "· 第 8 步的连按要快，配对窗口只有 60 秒\n"
                 + "· 写入完成后仪表会自动重启；TFT 可中途停止，DIS 只能等它跑完\n"
                 + "· 配件与固件必须对得上，写错会让仪表起不来";
         new AppDialog.Builder(this)
@@ -541,6 +572,172 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         hint.setPadding(0, dp(8), 0, 0);
         card.addView(hint);
         return card;
+    }
+
+    /** 救砖页的手填密钥：给「本机没记录、又不想按车键」这种情况留的口子。 */
+    private View createRescueKeyCard() {
+        LinearLayout card = AppUi.card(this);
+
+        LinearLayout head = AppUi.row(this);
+        head.addView(AppUi.label(this, "手动密钥（可选）"), new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(AppUi.mono(this, "16B · HEX / BASE64", 10, AppUi.DIM));
+        card.addView(head);
+
+        TextView desc = AppUi.text(this,
+                "没有就不填，流程会先试本机记录，再退回按键配对。"
+                        + "有官方 App 备份的 {SN}_decrypt 可以直接粘 base64，也可以填 32 位 Hex。",
+                11.5f, AppUi.MUTED);
+        desc.setLineSpacing(dp(3), 1f);
+        desc.setPadding(0, dp(6), 0, 0);
+        card.addView(desc);
+
+        rescueKeyInput = new EditText(this);
+        rescueKeyInput.setHint("留空 · 或 32 位 Hex / base64");
+        rescueKeyInput.setSingleLine(true);
+        rescueKeyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        rescueKeyInput.setTypeface(AppUi.MONO);
+        AppUi.input(rescueKeyInput);
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, dp(54));
+        inputParams.topMargin = dp(10);
+        card.addView(rescueKeyInput, inputParams);
+
+        LinearLayout buttons = AppUi.row(this);
+        TextView save = AppUi.button(this, "存到本机密钥", false);
+        save.setOnClickListener(view -> saveManualRescueKey());
+        buttons.addView(save, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+        TextView clear = AppUi.button(this, "清除", false);
+        clear.setOnClickListener(view -> clearManualRescueKey());
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(dp(94), dp(42));
+        clearParams.leftMargin = dp(8);
+        buttons.addView(clear, clearParams);
+        LinearLayout.LayoutParams buttonsParams = new LinearLayout.LayoutParams(-1, -2);
+        buttonsParams.topMargin = dp(10);
+        card.addView(buttons, buttonsParams);
+
+        rescueKeyStateView = AppUi.mono(this, "", 10, AppUi.DIM);
+        rescueKeyStateView.setPadding(0, dp(10), 0, 0);
+        rescueKeyStateView.setLineSpacing(dp(3), 1f);
+        rescueKeyStateView.setMaxLines(2);
+        card.addView(rescueKeyStateView);
+
+        if (rescueSnInput != null) {
+            rescueSnInput.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int a, int b, int c) {
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable s) {
+                    refreshRescueKeyState();
+                }
+            });
+        }
+        refreshRescueKeyState();
+        return card;
+    }
+
+    private void toast(CharSequence message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshRescueKeyState() {
+        if (rescueKeyStateView == null) return;
+        String sn = rescueSerial();
+        if (!sn.matches("[A-Z0-9]{12,16}")) {
+            rescueKeyStateView.setTextColor(AppUi.DIM);
+            rescueKeyStateView.setText("先填上面的序列号，这里会显示本机有没有这台车的密钥");
+            return;
+        }
+        byte[] key = PairKeyStore.load(this, sn, null);
+        if (key == null) {
+            rescueKeyStateView.setTextColor(AppUi.DIM);
+            rescueKeyStateView.setText("sn " + sn + " · 本机无密钥，留空就走按键配对");
+        } else {
+            rescueKeyStateView.setTextColor(AppUi.ACCENT);
+            rescueKeyStateView.setText("sn " + sn + " · 本机密钥 " + PairKeyStore.fingerprint(key)
+                    + " · 可直接开始救砖，车辆开机即可");
+        }
+    }
+
+    private String rescueSerial() {
+        if (rescueSnInput == null) return "";
+        return rescueSnInput.getText().toString().trim().toUpperCase(Locale.US);
+    }
+
+    /** 接受 32 位 Hex，或官方备份里的 base64（16 字节，32 字节取前 16）。 */
+    private byte[] parseManualKey(String raw) {
+        String text = raw == null ? "" : raw.trim().replaceAll("[\\s:\\-]", "");
+        if (text.isEmpty()) return null;
+        if (text.matches("(?i)[0-9a-f]{32}")) {
+            byte[] out = new byte[16];
+            for (int i = 0; i < 16; i++) {
+                out[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
+            }
+            return out;
+        }
+        try {
+            byte[] data = Base64.decode(text, Base64.DEFAULT);
+            if (data.length == 16) return data;
+            if (data.length == 32) return Arrays.copyOfRange(data, 0, 16);
+        } catch (Exception ignored) {
+            // 落到下面统一报格式错
+        }
+        return null;
+    }
+
+    /** 填了框却没点「存到本机密钥」就开始救砖：这里静默收下，省掉一次白跑的按键配对。 */
+    private void adoptManualKey(String sn) {
+        if (rescueKeyInput == null) return;
+        byte[] key = parseManualKey(rescueKeyInput.getText().toString());
+        if (key == null || !PairKeyStore.isUsable(key)) return;
+        byte[] existing = PairKeyStore.load(this, sn, null);
+        if (existing != null && Arrays.equals(existing, key)) return;
+        AdvancedOptions.setPairKeyReuse(this, true);
+        PairKeyStore.save(this, sn, null, key);
+        RunLog.add(this, "[RESCUE] 采用手填密钥 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
+        refreshRescueKeyState();
+    }
+
+    private void saveManualRescueKey() {
+        String sn = rescueSerial();
+        if (!sn.matches("[A-Z0-9]{12,16}")) {
+            toast("请先填设备序列号（14 位）");
+            return;
+        }
+        if (rescueKeyInput == null) return;
+        byte[] key = parseManualKey(rescueKeyInput.getText().toString());
+        if (key == null) {
+            toast("密钥格式不对：要 32 位 Hex，或 base64 的 16 字节");
+            return;
+        }
+        if (!PairKeyStore.isUsable(key)) {
+            toast("这把密钥是全零 / 全 FF，不是有效密码");
+            return;
+        }
+        // 用户主动填了密钥，就是要免按键；顺手把复用开关打开，否则存了也不会用
+        boolean wasOff = !AdvancedOptions.pairKeyReuse(this);
+        if (wasOff) AdvancedOptions.setPairKeyReuse(this, true);
+        PairKeyStore.save(this, sn, null, key);
+        RunLog.add(this, "[RESCUE] 手动密钥已保存 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
+        toast("已保存 · " + sn + " 下次连上直接免按键" + (wasOff ? "（密钥复用已打开）" : ""));
+        refreshRescueKeyState();
+    }
+
+    private void clearManualRescueKey() {
+        String sn = rescueSerial();
+        if (rescueKeyInput != null) rescueKeyInput.setText("");
+        if (sn.matches("[A-Z0-9]{12,16}")) {
+            PairKeyStore.remove(this, sn, null);
+            RunLog.add(this, "[RESCUE] 已清除手动密钥 sn=" + sn);
+            toast("已清除 " + sn + " 的本机密钥");
+        }
+        refreshRescueKeyState();
     }
 
     private View createRescueFlashCard() {
@@ -737,7 +934,95 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         addMetricCell(metrics, "链路 LINK", value -> linkValueView = value, 0);
         addMetricCell(metrics, "认证 AUTH", value -> authValueView = value, 12);
         card.addView(metrics);
+
+        // 密钥复用放在车辆卡片里：是不是落在这台车上、本机有没有它的密钥，一眼能看到
+        card.addView(AppUi.space(this, 12));
+        card.addView(AppUi.divider(this));
+        card.addView(AppUi.space(this, 10));
+        card.addView(createKeyReuseRow());
         return card;
+    }
+
+    /** 首页的密钥复用开关：开关状态与高级设置里那张卡共用同一份偏好。 */
+    private View createKeyReuseRow() {
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout texts = AppUi.column(this);
+        TextView title = AppUi.text(this, "密钥复用 · 免按键认证", 13, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        texts.addView(title);
+        heroKeyHintView = AppUi.mono(this, "", 10, AppUi.DIM);
+        heroKeyHintView.setPadding(0, dp(4), 0, 0);
+        texts.addView(heroKeyHintView);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        heroKeySwitch = new Switch(this);
+        heroKeySwitch.setChecked(AdvancedOptions.pairKeyReuse(this));
+        paintKeySwitch(heroKeySwitch, heroKeySwitch.isChecked());
+        heroKeySwitch.setOnCheckedChangeListener((button, checked) -> onHeroKeyToggled(checked));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.leftMargin = dp(10);
+        row.addView(heroKeySwitch, params);
+
+        refreshHeroKeyHint();
+        return row;
+    }
+
+    private void onHeroKeyToggled(boolean checked) {
+        AdvancedOptions.setPairKeyReuse(this, checked);
+        paintKeySwitch(heroKeySwitch, checked);
+        RunLog.add(this, checked
+                ? "[ADV] 密钥复用：已开启（下次连接免按键）"
+                : "[ADV] 密钥复用：已关闭（每次按键配对）");
+        refreshHeroKeyHint();
+        renderHits();
+    }
+
+    /** 从高级设置回来时把首页开关和那份偏好对齐，免得两处显示不一样。 */
+    private void syncHeroKeySwitchFromPrefs() {
+        if (heroKeySwitch == null) {
+            refreshHeroKeyHint();
+            return;
+        }
+        boolean reuse = AdvancedOptions.pairKeyReuse(this);
+        if (heroKeySwitch.isChecked() != reuse) {
+            heroKeySwitch.setOnCheckedChangeListener(null);
+            heroKeySwitch.setChecked(reuse);
+            heroKeySwitch.setOnCheckedChangeListener((button, checked) -> onHeroKeyToggled(checked));
+            paintKeySwitch(heroKeySwitch, reuse);
+            renderHits();
+        }
+        refreshHeroKeyHint();
+    }
+
+    private static void paintKeySwitch(Switch view, boolean checked) {
+        if (view == null) return;
+        view.setThumbTintList(android.content.res.ColorStateList.valueOf(
+                checked ? AppUi.ACCENT : AppUi.DIM));
+        view.setTrackTintList(android.content.res.ColorStateList.valueOf(
+                checked ? 0x3DC9F451 : AppUi.BORDER));
+    }
+
+    /** 卡片里那行小字：这台车有没有本机密钥、指纹是多少。 */
+    private void refreshHeroKeyHint() {
+        if (heroKeyHintView == null) return;
+        boolean reuse = AdvancedOptions.pairKeyReuse(this);
+        String serial = serialLabel();
+        StringBuilder builder = new StringBuilder();
+        if (!reuse) {
+            builder.append("已关闭 · 每次都要按键配对");
+        } else if (serial == null || serial.isEmpty()) {
+            int stored = PairKeyStore.count(this);
+            builder.append("开启 · 本机已存 ").append(stored).append(" 台车的密钥");
+        } else {
+            byte[] key = PairKeyStore.load(this, serial, connectedAddress);
+            builder.append("开启 · ").append(key == null
+                    ? "本机无此车密钥，连接后按键配对一次即可记录"
+                    : "本机密钥 " + PairKeyStore.fingerprint(key) + " · 可直接免按键");
+        }
+        heroKeyHintView.setText(builder.toString());
+        heroKeyHintView.setTextColor(reuse ? AppUi.DIM : AppUi.WARN);
     }
 
     private interface ValueSink { void accept(TextView view); }
@@ -1364,6 +1649,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             row.addView(pairedTag, tagLp);
         }
 
+        // 本机存着这台车的会话密码：连上就能免按键，列表里先标出来
+        boolean hasKey = !active && PairKeyStore.hasForName(this, hit.advertisedName);
+        if (hasKey) {
+            TextView keyTag = AppUi.chip(this, "密钥存在", AppUi.INFO, 0x1F6FD3FF);
+            LinearLayout.LayoutParams keyLp = new LinearLayout.LayoutParams(-2, -2);
+            keyLp.rightMargin = dp(8);
+            keyLp.gravity = Gravity.CENTER_VERTICAL;
+            row.addView(keyTag, keyLp);
+        }
+
         TextView action = AppUi.chip(this, active ? "已连接" : "连接",
                 active ? AppUi.ACCENT : AppUi.TEXT,
                 active ? 0x1FC9F451 : AppUi.SURFACE_ALT);
@@ -1483,6 +1778,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
         rescueSn = sn;
         prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
+        adoptManualKey(sn);
         rescueActive = true;
         rescueFlashStarted = false;
         log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
@@ -1680,6 +1976,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private void rememberPairKey(byte[] key16) {
         if (key16 == null || !AdvancedOptions.pairKeyReuse(this)) return;
         String serial = keySerial();
+        if (!PairKeyStore.isUsable(key16)) {
+            // 不该发生：全零说明上层拿到的密钥副本有问题，宁可报错也别把脏数据写进本机
+            log("[PAIR] 拒绝保存无效密钥 fp=" + PairKeyStore.fingerprint(key16));
+            status("配对成功，但密钥异常（全零），本轮不记录");
+            return;
+        }
         PairKeyStore.save(this, serial, connectedAddress, key16);
         log("[PAIR] 密钥已保存 sn=" + (serial == null ? "?" : serial)
                 + " fp=" + PairKeyStore.fingerprint(key16));
@@ -1695,7 +1997,13 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (serial == null || serial.isEmpty()) return false;
         byte[] saved = PairKeyStore.load(this, serial, connectedAddress);
         if (saved == null) {
-            log("[PAIR] 本机没有 " + serial + " 的密钥，走按键配对");
+            log("[PAIR] 本机没有 " + serial + " 的有效密钥，走按键配对");
+            return false;
+        }
+        if (!PairKeyStore.isUsable(saved)) {
+            // 全零 / 全 FF：旧版本留下的占位，拿去认证只会白等一次超时
+            log("[PAIR] 本机密钥无效（" + PairKeyStore.fingerprint(saved) + "），已清除");
+            PairKeyStore.remove(this, serial, connectedAddress);
             return false;
         }
         if (!value.savedKey) {
@@ -1712,8 +2020,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (error == null) return; // 成功由 onAuthenticated 收尾
             pairingInProgress = false;
             String message = safeMessage(error);
-            log("[PAIR] 本机密钥被拒绝：" + message);
-            status("本机密钥已失效（车端密码被其他客户端覆盖）· 改为按键配对");
+            if (message != null && message.contains("超时")) {
+                // 车端对错误的密钥是静默丢弃，不回答任何错误码，所以这里只能看到超时。
+                // 链路是好的，条目先留着：可能是车刚上电，下一次还值得再试一遍。
+                log("[PAIR] 密钥认证无应答（车端静默丢弃）：" + message);
+                status("车辆未响应本机密钥 · 改为按键配对（本次多半是密钥已失效）");
+            } else {
+                log("[PAIR] 本机密钥被拒绝：" + message);
+                PairKeyStore.remove(this, serial, connectedAddress);
+                status("本机密钥已失效（车端密码被其他客户端覆盖）· 改为按键配对");
+            }
             if (rescueActive) {
                 beginRescuePairing();
             } else {
@@ -2350,6 +2666,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private void updateConnectionUi(boolean connected) {
         boolean authenticated = connected && client.isAuthenticated();
         boolean linked = connectionVisibleHere() && connected;
+        refreshHeroKeyHint();
         String chipText;
         int chipColor;
         int chipBg;
@@ -2457,6 +2774,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     beginRescueFlash();
                     return;
                 }
+                // 救砖和正常刷写共用同一套认证：本机有可用密钥就先免按键，失败再回落按键配对。
+                // 救砖场景本来就没屏可看，能省一次按键就少一次卡住的机会。
+                if (AdvancedOptions.pairKeyReuse(this) && trySavedKey(value)) {
+                    log("[RESCUE] 走本机密钥免按键认证 sn=" + value.serial);
+                    return;
+                }
                 status("已识别 " + value.serial + " · 正在自动配对…");
                 beginRescuePairing();
                 return;
@@ -2559,6 +2882,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
         VehicleModelCatalog.load(this);
         refreshDownloadedIfChanged();
+        syncHeroKeySwitchFromPrefs();
         updateConnectionUi(client.isAuthenticated());
         refreshUpdateBadge();
         UpdateInstaller.resumePending(this);

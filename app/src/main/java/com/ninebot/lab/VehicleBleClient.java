@@ -1815,14 +1815,17 @@ final class VehicleBleClient {
                 return;
             }
             timing("车辆确认配对");
+            // 先把会话密钥固定成副本：下面 finally 会立刻清 secret，而 authenticate 是异步的，
+            // 等回调再 copyOfRange(secret) 取到的永远是清零后的 16 个 0 —— 存下来的密钥就成了 0000…
+            final byte[] sessionKey = Arrays.copyOfRange(secret, 0, 16);
             try {
-                encryption.establish(Arrays.copyOfRange(secret, 0, 16), identity.authParameter);
+                encryption.establish(sessionKey, identity.authParameter);
                 receiveBuffer.reset();
                 authenticate(identity.serialBytes).whenComplete((unused, authError) -> {
                     if (authError != null) {
                         chain.completeExceptionally(authError);
                     } else {
-                        chain.complete(Arrays.copyOfRange(secret, 0, 16));
+                        chain.complete(sessionKey.clone());
                     }
                 });
             } catch (Exception exception) {

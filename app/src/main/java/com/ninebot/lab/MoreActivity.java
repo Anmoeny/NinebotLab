@@ -50,6 +50,10 @@ public final class MoreActivity extends Activity {
                 "蓝牙 / 鉴权 / 刷写事件 · 可清空",
                 RunLogActivity.class));
         card.addView(dividerRow());
+        card.addView(navRow("bluetooth", "BLE 调试台",
+                "读寄存器 · 手工发帧 · 报文手册",
+                BleConsoleActivity.class));
+        card.addView(dividerRow());
         card.addView(navRow("firmware", "过滤车型列表",
                 "内置表 + 本地表 · 加入 / 移除车型",
                 ModelFilterActivity.class));
@@ -89,7 +93,7 @@ public final class MoreActivity extends Activity {
         TextView title = AppUi.text(this, "更多", 16, AppUi.TEXT);
         title.setTypeface(AppUi.MEDIUM);
         titles.addView(title);
-        TextView subtitle = AppUi.label(this, "MODEL FILTER · ABOUT");
+        TextView subtitle = AppUi.label(this, "DEBUG TOOL · MODEL FILTER · ABOUT");
         subtitle.setPadding(0, dp(3), 0, 0);
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
