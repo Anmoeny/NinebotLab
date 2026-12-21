@@ -15,6 +15,7 @@ public class AdvancedSettingsActivity extends Activity {
 
     private Switch rawSwitch;
     private TextView stateHint;
+    private TextView keyStateView;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -84,6 +85,10 @@ public class AdvancedSettingsActivity extends Activity {
 
         body.addView(card);
         body.addView(AppUi.space(this, 12));
+        body.addView(createKeyCard());
+        body.addView(AppUi.space(this, 12));
+        body.addView(createConsoleCard());
+        body.addView(AppUi.space(this, 12));
         body.addView(createTftSafeCard());
         body.addView(AppUi.space(this, 12));
 
@@ -98,6 +103,124 @@ public class AdvancedSettingsActivity extends Activity {
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         return root;
+    }
+
+    /** BLE 调试台入口：借用首页已连好的车，直接发自定义帧。 */
+    private View createConsoleCard() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout texts = AppUi.column(this);
+        TextView title = AppUi.text(this, "BLE 调试台", 15, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        texts.addView(title);
+        TextView desc = AppUi.label(this,
+                "向已连接的车辆发送任意十六进制帧：可走加密通道并等应答，也可原样写入。用于验证自定义命令。");
+        desc.setPadding(0, dp(6), 0, 0);
+        texts.addView(desc);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(row);
+
+        TextView open = AppUi.button(this, "打开调试台", false);
+        open.setOnClickListener(view -> startActivity(
+                new android.content.Intent(this, BleConsoleActivity.class)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(42));
+        params.topMargin = dp(12);
+        card.addView(open, params);
+        return card;
+    }
+
+    /** 设备序列号 + 本机密钥：显示当前车 SN 与密钥指纹，并管理复用开关。 */
+    private View createKeyCard() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout texts = AppUi.column(this);
+        TextView title = AppUi.text(this, "密钥复用（免按键认证）", 15, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        texts.addView(title);
+        TextView desc = AppUi.label(this,
+                "配对成功后把这台车的 16 字节会话密码按序列号存在本机，下次连同一台车直接认证，不用按车键。"
+                        + "注意：任何客户端（含九号官方 App）只要重新配对，就会覆盖车端唯一的密码槽，"
+                        + "本机这把随之失效，工具会提示并退回按键配对。");
+        desc.setPadding(0, dp(6), 0, 0);
+        texts.addView(desc);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Switch reuseSwitch = new Switch(this);
+        reuseSwitch.setChecked(AdvancedOptions.pairKeyReuse(this));
+        paintSwitch(reuseSwitch, reuseSwitch.isChecked());
+        reuseSwitch.setOnCheckedChangeListener((button, checked) -> {
+            AdvancedOptions.setPairKeyReuse(this, checked);
+            paintSwitch(reuseSwitch, checked);
+            RunLog.add(this, checked
+                    ? "[ADV] 密钥复用：已开启（配对成功即记录，下次免按键）"
+                    : "[ADV] 密钥复用：已关闭（每次都要按键配对）");
+            refreshKeyState();
+        });
+        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(-2, -2);
+        switchParams.leftMargin = dp(12);
+        row.addView(reuseSwitch, switchParams);
+        card.addView(row);
+
+        card.addView(AppUi.space(this, 10));
+        card.addView(AppUi.divider(this));
+        keyStateView = AppUi.mono(this, "", 10.5f, AppUi.DIM);
+        keyStateView.setPadding(0, dp(10), 0, 0);
+        card.addView(keyStateView);
+
+        TextView clear = AppUi.button(this, "清除本机密钥", false);
+        clear.setOnClickListener(view -> {
+            VehicleBleClient client = VehicleBleClient.active();
+            String serial = client == null ? null : client.currentSerial();
+            String address = client == null ? null : client.currentAddress();
+            PairKeyStore.remove(this, serial, address);
+            RunLog.add(this, "[ADV] 已清除本机密钥 "
+                    + (serial == null || serial.isEmpty() ? "（全部）" : serial));
+            refreshKeyState();
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(42));
+        params.topMargin = dp(12);
+        card.addView(clear, params);
+
+        refreshKeyState();
+        return card;
+    }
+
+    /** 序列号、密钥指纹、存储条数与开关状态，一次刷完。 */
+    private void refreshKeyState() {
+        if (keyStateView == null) return;
+        VehicleBleClient client = VehicleBleClient.active();
+        String serial = client == null ? null : client.currentSerial();
+        String address = client == null ? null : client.currentAddress();
+        boolean linked = client != null && client.isLinked();
+        boolean reuse = AdvancedOptions.pairKeyReuse(this);
+        int stored = PairKeyStore.count(this);
+
+        StringBuilder builder = new StringBuilder();
+        builder.append("设备序列号：")
+                .append(serial == null || serial.isEmpty() ? "未连接" : serial)
+                .append(linked ? " · 已连接" : " · 未连接")
+                .append('\n');
+        if (serial == null || serial.isEmpty()) {
+            builder.append("本机密钥：连接车辆后才能看到这台车的记录\n");
+        } else {
+            byte[] key = PairKeyStore.load(this, serial, address);
+            builder.append("本机密钥：")
+                    .append(key == null ? "无 · 下次需要按键配对"
+                            : "已保存 " + PairKeyStore.fingerprint(key))
+                    .append('\n');
+        }
+        builder.append("存储：").append(stored).append(" 条（按序列号索引）")
+                .append(" · 复用：").append(reuse ? "开启" : "关闭");
+        keyStateView.setText(builder.toString());
+        keyStateView.setTextColor(reuse ? AppUi.DIM : AppUi.DIM);
     }
 
     /** TFT 写入兼容开关：逐包等确认，绕开「窗口被拒 status=1」。 */
@@ -174,6 +297,11 @@ public class AdvancedSettingsActivity extends Activity {
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
         return header;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshKeyState();
     }
 
     @Override protected void onPause() {

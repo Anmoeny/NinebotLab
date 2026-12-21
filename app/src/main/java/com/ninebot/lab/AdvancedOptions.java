@@ -8,6 +8,7 @@ final class AdvancedOptions {
     private static final String PREFS = "ninebot_lab_advanced";
     private static final String KEY_RAW_BLE = "raw_ble_v1";
     private static final String KEY_TFT_SAFE = "tft_safe_mode_v1";
+    private static final String KEY_PAIR_REUSE = "pair_key_reuse_v1";
 
     private AdvancedOptions() {
     }
@@ -36,5 +37,19 @@ final class AdvancedOptions {
     static void setTftSafeMode(Context context, boolean enabled) {
         if (context == null) return;
         prefs(context).edit().putBoolean(KEY_TFT_SAFE, enabled).apply();
+    }
+
+    /**
+     * 密钥复用总闸：开启后才读本机保存的会话密码，配对成功后也才落盘。
+     * 关掉等于完全回到「每次按键配对」，不留残留行为。
+     */
+    static boolean pairKeyReuse(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_PAIR_REUSE, false);
+    }
+
+    static void setPairKeyReuse(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_PAIR_REUSE, enabled).apply();
     }
 }

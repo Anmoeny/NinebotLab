@@ -1571,6 +1571,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 abortRescue("配对失败：" + safeMessage(error));
                 return;
             }
+            rememberPairKey(key16);
             updateConnectionUi(true);
             if (rescueActive && !otaInProgress) {
                 // 配对一成功就直接写，不用再点一次开始
@@ -1659,9 +1660,67 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 updateConnectionUi(client.isAuthenticated());
                 return;
             }
+            rememberPairKey(key16);
             updateConnectionUi(true);
-            status("配对成功 · 已认证，可写入固件");
+            status(AdvancedOptions.pairKeyReuse(this)
+                    ? "配对成功 · 密钥已记录，下次连这台车免按键"
+                    : "配对成功 · 已认证，可写入固件");
         }));
+    }
+
+    /** 车架号：身份里的 SN 优先，其次连接时记下的那个。 */
+    private String keySerial() {
+        if (identity != null && identity.serial != null && !identity.serial.isEmpty()) {
+            return identity.serial;
+        }
+        return connectedSerial;
+    }
+
+    /** 配对成功就把 16 字节会话密码按 SN 落盘；复用开关关着就完全不写。 */
+    private void rememberPairKey(byte[] key16) {
+        if (key16 == null || !AdvancedOptions.pairKeyReuse(this)) return;
+        String serial = keySerial();
+        PairKeyStore.save(this, serial, connectedAddress, key16);
+        log("[PAIR] 密钥已保存 sn=" + (serial == null ? "?" : serial)
+                + " fp=" + PairKeyStore.fingerprint(key16));
+    }
+
+    /**
+     * 本机存了这台车的密钥就先免按键认证。
+     * 返回 true 表示已经接管本次认证流程（成功或失败都会自己收尾），
+     * 返回 false 表示交给按键配对，绝不把用户卡死在这一步。
+     */
+    private boolean trySavedKey(VehicleBleClient.Identity value) {
+        String serial = value == null ? null : value.serial;
+        if (serial == null || serial.isEmpty()) return false;
+        byte[] saved = PairKeyStore.load(this, serial, connectedAddress);
+        if (saved == null) {
+            log("[PAIR] 本机没有 " + serial + " 的密钥，走按键配对");
+            return false;
+        }
+        if (!value.savedKey) {
+            // 车端密码槽是空的，本机这把已经没用了，清掉免得每次都白试一遍
+            log("[PAIR] 车端无密码（saved_key=0），本机密钥作废");
+            PairKeyStore.remove(this, serial, connectedAddress);
+            return false;
+        }
+        pairingInProgress = true;
+        updateConnectionUi(false);
+        status("已找到本机密钥 · 正在免按键认证…");
+        log("[PAIR] reuse sn=" + serial + " fp=" + PairKeyStore.fingerprint(saved));
+        client.login(value, saved).whenComplete((unused, error) -> runOnUiThread(() -> {
+            if (error == null) return; // 成功由 onAuthenticated 收尾
+            pairingInProgress = false;
+            String message = safeMessage(error);
+            log("[PAIR] 本机密钥被拒绝：" + message);
+            status("本机密钥已失效（车端密码被其他客户端覆盖）· 改为按键配对");
+            if (rescueActive) {
+                beginRescuePairing();
+            } else {
+                executePairing();
+            }
+        }));
+        return true;
     }
 
     // --------------------------------------------------------------- firmware
@@ -2408,6 +2467,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
             if (pairingInProgress) {
                 status("已读取车辆身份，等待按键确认…");
+                return;
+            }
+            if (AdvancedOptions.pairKeyReuse(this) && trySavedKey(value)) {
                 return;
             }
             status("开始配对 · 请在 60 秒内按下车辆按键");

@@ -145,6 +145,7 @@ final class VehicleBleClient {
     VehicleBleClient(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
+        active = this;
     }
 
     synchronized void connect(BluetoothDevice device, String advertisedName) {
@@ -199,6 +200,83 @@ final class VehicleBleClient {
 
     boolean isOtaInProgress() {
         return otaInProgress;
+    }
+
+    // ---------------------------------------------------------------- 调试台
+
+    /** 当前唯一的实例，供独立页面（高级设置里的 BLE 调试台）借用。 */
+    private static volatile VehicleBleClient active;
+
+    static VehicleBleClient active() {
+        return active;
+    }
+
+    String debugDeviceLabel() {
+        return deviceName;
+    }
+
+    /** 调试台：拼一帧标准板间明文帧 5A A5 len 3E board cmd register data... */
+    static byte[] debugFrame(int boardId, int command, int register, byte[] data) {
+        return buildBoardPlainFrame(
+                boardId & 0xFF,
+                command & 0xFF,
+                register & 0xFF,
+                data == null ? new byte[0] : data
+        );
+    }
+
+    /**
+     * 调试台：把一帧明文发出去。
+     * 加密模式下走 Encryption2 并等第一帧应答（2.5 s 超时，超时不影响连接）；
+     * 原始模式下直接写特征值，不等应答，避免未加密应答触发 MAC 校验把链路踢掉。
+     */
+    CompletableFuture<byte[]> debugExchange(byte[] plain, boolean encrypted) {
+        CompletableFuture<byte[]> result = new CompletableFuture<>();
+        if (plain == null || plain.length == 0) {
+            result.completeExceptionally(new IllegalArgumentException("发送内容为空"));
+            return result;
+        }
+        if (!isLinked()) {
+            result.completeExceptionally(new IllegalStateException("蓝牙未连接，请先回首页连接车辆"));
+            return result;
+        }
+        if (encrypted && !authenticated) {
+            result.completeExceptionally(new IllegalStateException("车辆尚未完成 Encryption2 认证"));
+            return result;
+        }
+        if (otaInProgress) {
+            result.completeExceptionally(new IllegalStateException("固件写入进行中，稍后再试"));
+            return result;
+        }
+        final Pending request;
+        try {
+            request = encrypted ? newPending(frame -> true, 2500, false, false) : null;
+            if (request != null) {
+                request.ignoreMacMismatch = true;
+                request.tolerant = true;
+            }
+        } catch (Throwable error) {
+            result.completeExceptionally(error);
+            return result;
+        }
+        Thread thread = new Thread(() -> {
+            try {
+                if (request == null) {
+                    logPlain("DBG-TX", plain);
+                    writeWire(plain);
+                    result.complete(null);
+                } else {
+                    sendEncryptedRequest(plain, request);
+                    result.complete(request.future.get());
+                }
+            } catch (Throwable error) {
+                if (request != null) completeExceptionally(request, error);
+                result.completeExceptionally(error);
+            }
+        }, "ble-debug-exchange");
+        thread.setDaemon(true);
+        thread.start();
+        return result;
     }
 
     CompletableFuture<Void> setHandleRgbColors(byte[] rgb1, byte[] rgb2) {
@@ -1549,6 +1627,17 @@ final class VehicleBleClient {
         return "****" + serial.substring(serial.length() - 4);
     }
 
+    /** 完整序列号，只给「设备信息/密钥」卡片看，不写日志。 */
+    String currentSerial() {
+        return serial;
+    }
+
+    /** 当前链路的蓝牙地址，密钥按 MAC 兜底时用；未连接返回 null。 */
+    String currentAddress() {
+        BluetoothGatt link = gatt;
+        return link == null ? null : link.getDevice().getAddress();
+    }
+
     synchronized void disconnect() {
         disconnect("已断开车辆连接");
     }
@@ -1661,8 +1750,7 @@ final class VehicleBleClient {
                     if (index[0] >= PAIR_PRIME_REPEATS) {
                         sendPairingRequest(identity, secret, chain);
                         return;
-                    }
-                    try {
+                    }                    try {
                         sendEncryptedNoWait(concat(
                                 hex("5AA50E3E045D00"),
                                 identity.serialBytes
@@ -1674,6 +1762,15 @@ final class VehicleBleClient {
                     index[0]++;
                     scheduler.schedule(sendAuth[0], PAIR_PRIME_GAP_MS, TimeUnit.MILLISECONDS);
                 };
+                if (!identity.savedKey) {
+                    // 车端本来就没有密码槽：直接 SET_PWD。
+                    // 那三次错误 AUTH 的作用是清掉车端旧密码，没旧密码还发，纯属破坏别人的配对。
+                    RawBleLog.note(context, "配对：saved_key=0，跳过清槽直接 SET_PWD");
+                    listener.onStatus("车辆没有已保存密码 · 直接配对");
+                    sendPairingRequest(identity, secret, chain);
+                    return;
+                }
+                RawBleLog.note(context, "配对：saved_key=1，先清槽再 SET_PWD（会覆盖官方 App 的配对）");
                 listener.onStatus("正在准备临时配对…");
                 sendAuth[0].run();
             });
@@ -1986,6 +2083,11 @@ final class VehicleBleClient {
         try {
             for (byte[] wire : receiveBuffer.append(value)) dispatchFrame(wire);
         } catch (Exception exception) {
+            Pending current = pending;
+            if (current != null && current.tolerant) {
+                listener.onLog("调试台：忽略一帧异常回包（" + exception.getMessage() + "）");
+                return;
+            }
             fail("处理车辆通知失败: " + exception.getMessage());
         }
     }
@@ -2008,6 +2110,9 @@ final class VehicleBleClient {
                 throw new SecurityException("车辆响应 MAC 校验失败");
             }
             if (decoded.counter <= highestReceived) {
+                if (request.tolerant) {
+                    listener.onLog("调试台：忽略重复计数器帧（counter=" + decoded.counter + "）");
+                }
                 return;
             }
             highestReceived = decoded.counter;
@@ -2015,7 +2120,10 @@ final class VehicleBleClient {
             plain = decoded.plain;
         }
         if (plain.length < 7 || plain.length != (plain[2] & 0xFF) + 7) {
-            throw new IllegalStateException("车辆响应长度字段不一致");
+            if (!request.tolerant) {
+                throw new IllegalStateException("车辆响应长度字段不一致");
+            }
+            listener.onLog("调试台：长度字段与 LEN 不一致，按原样显示");
         }
         logPlain("RX", plain);
         if (request.predicate.matches(plain)) {
@@ -2256,6 +2364,8 @@ final class VehicleBleClient {
         JavaConsumer<byte[]> interim;
         int requestCounter;
         boolean ignoreMacMismatch;
+        /** 调试台专用：畸形回包只记录不踢链路，避免连着读几次就被断连。 */
+        boolean tolerant;
 
         Pending(FramePredicate predicate, boolean initial, BluetoothGatt connection) {
             this.predicate = predicate;

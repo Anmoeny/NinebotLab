@@ -1,10 +1,10 @@
 {
-  "version": "1.5.56",
-  "version_code": 65,
-  "tag": "v1.5.56",
-  "notes": "新增氛围灯工坊（11 个机型，含 Fz mix 2025/2026）、配置指纹与写入回显、油门读数实验",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.56/NinebotLab-1.5.56-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.56-debug.apk",
-  "apk_name": "NinebotLab-1.5.56-debug.apk",
-  "apk_size": 4070787
+  "version": "1.5.63",
+  "version_code": 72,
+  "tag": "v1.5.63",
+  "notes": "密钥复用（免按键认证）默认关闭的高级设置开关：按序列号存会话密码、失败明确提示并回落按键配对；BLE 调试台 + 报文手册；连读断连修正",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.63/NinebotLab-1.5.63-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.63-debug.apk",
+  "apk_name": "NinebotLab-1.5.63-debug.apk",
+  "apk_size": 4344992
 }

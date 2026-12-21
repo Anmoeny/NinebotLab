@@ -88,6 +88,15 @@
             android:exported="false"
             android:screenOrientation="portrait" />
         <activity
+            android:name=".BleManualActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".BleConsoleActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".FirmwareFolderActivity"
             android:exported="false" />
 
