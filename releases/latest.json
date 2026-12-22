@@ -1,10 +1,10 @@
 {
-  "version": "1.5.76",
-  "version_code": 85,
-  "tag": "v1.5.76",
-  "notes": "基线对齐到 1.5.73（补回密钥复用默认开启、救砖手填密钥、灯效工坊车型去重与兼容性提示卡）；本机密钥认证超时改为弹窗二选一，不再自动覆盖车端密码槽；取消「借用九号官方 App 密钥」；手填密钥不再改动「密钥复用」总开关、解析改用严格 base64",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.76/NinebotLab-1.5.76-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.76-debug.apk",
-  "apk_name": "NinebotLab-1.5.76-debug.apk",
-  "apk_size": 4104363
+  "version": "1.5.78",
+  "version_code": 87,
+  "tag": "v1.5.78",
+  "notes": "修 1.5.77 引入的「一台设备都搜不到」：撤掉扫描设置里的 setReportDelay，ALL_MATCHES 配批量上报后不少 ROM 的 onBatchScanResults 不回调、包全丢在系统层。降卡顿改为只在 UI 侧做：合并重绘 + 40 行上限 + 配对/密钥标记缓存，不依赖系统批量上报。运行日志新增 [SCAN] done raw=N hits=M 扫描诊断，一眼分清「没收到包」还是「过滤筛掉了」",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.78/NinebotLab-1.5.78-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.78-debug.apk",
+  "apk_name": "NinebotLab-1.5.78-debug.apk",
+  "apk_size": 4105839
 }

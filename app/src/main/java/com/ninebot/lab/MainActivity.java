@@ -48,9 +48,10 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -78,7 +79,19 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     static boolean pendingLocalFirmwareTft;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Map<String, ScanHit> scanHits = new LinkedHashMap<>();
+    /** 扫描回调在 binder 线程跑，渲染在主线程读，用并发容器免得迭代时被改。 */
+    private final Map<String, ScanHit> scanHits = new ConcurrentHashMap<>();
+    /** 一屏最多铺多少行设备：附近设备上百个时全铺出来会卡死主线程。 */
+    private static final int MAX_DEVICE_ROWS = 40;
+    /** 合并重绘窗口：BLE 回调一口气涌几十条也只重建一次列表。 */
+    private static final long RENDER_THROTTLE_MS = 250L;
+    private boolean renderPending;
+    /** 本轮扫描收到的原始回调条数：为 0 说明包没进来（权限/ROM 问题），非 0 说明是渲染侧问题。 */
+    private final java.util.concurrent.atomic.AtomicInteger scanRawResults =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 单次渲染内的「已配对 / 本机有密钥」标记缓存，避免逐行重复读本地存储。 */
+    private final Map<String, Boolean> pairedFlags = new HashMap<>();
+    private final Map<String, Boolean> keyFlags = new HashMap<>();
 
     private VehicleBleClient client;
     private TftWifiOtaClient tftWifiOtaClient;
@@ -1440,6 +1453,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return;
         }
         scanHits.clear();
+        scanRawResults.set(0);
+        pairedFlags.clear();
+        keyFlags.clear();
         scanning = true;
         activeScanUnfiltered = unfiltered;
         renderHits();
@@ -1461,6 +1477,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                // 别加 setReportDelay：不少 ROM 上「ALL_MATCHES + 批量上报」的 batch 回调根本不触发，
+                // 表现就是一台设备都搜不到。降压力改成收包后在 UI 侧合并重绘。
                 .build();
     }
 
@@ -1480,7 +1498,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (!scanning) return;
         stopScan();
         List<ScanHit> candidates = visibleHits();
-        log("[SCAN] done hits=" + scanHits.size() + " candidates=" + candidates.size());
+        log("[SCAN] done raw=" + scanRawResults.get() + " hits=" + scanHits.size()
+                + " candidates=" + candidates.size() + (scanRawResults.get() == 0
+                ? "（一条回调都没收到：检查附近设备权限 / 蓝牙开关）" : ""));
         if (rescueActive) {
             ScanHit target = findRescueHit();
             if (target != null) {
@@ -1506,6 +1526,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override public void onScanResult(int callbackType, ScanResult result) {
+            scanRawResults.incrementAndGet();
             BluetoothDevice device = result.getDevice();
             if (device == null) return;
             String name = result.getScanRecord() == null ? null : result.getScanRecord().getDeviceName();
@@ -1523,12 +1544,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     || existing.advertisedName == null
                     || !existing.advertisedName.equals(hit.advertisedName);
             scanHits.put(device.getAddress(), hit);
-            if (changed) {
-                runOnUiThread(() -> {
-                    renderHits();
-                    checkRescueHit();
-                });
-            }
+            if (changed) scheduleRenderHits();
         }
 
         @Override public void onBatchScanResults(List<ScanResult> results) {
@@ -1553,23 +1569,58 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (activeScanUnfiltered || hit.isVehicleCandidate()) list.add(hit);
         }
         list.sort((left, right) -> {
-            boolean leftPaired = PairedDeviceStore.isPaired(this, left.device.getAddress(), left.advertisedName);
-            boolean rightPaired = PairedDeviceStore.isPaired(this, right.device.getAddress(), right.advertisedName);
+            boolean leftPaired = isPairedCached(left);
+            boolean rightPaired = isPairedCached(right);
             if (leftPaired != rightPaired) return leftPaired ? -1 : 1;
             return Integer.compare(right.rssi, left.rssi);
         });
         return list;
     }
 
+    /** 合并重绘：同一窗口内多次扫描结果只重建一次列表。 */
+    private void scheduleRenderHits() {
+        if (renderPending) return;
+        renderPending = true;
+        handler.postDelayed(() -> {
+            renderPending = false;
+            renderHits();
+            checkRescueHit();
+        }, RENDER_THROTTLE_MS);
+    }
+
+    /** 单次渲染内复用「已配对」判定，排序、统计、建行不重复查本地存储。 */
+    private boolean isPairedCached(ScanHit hit) {
+        String address = hit.device.getAddress();
+        Boolean cached = pairedFlags.get(address);
+        if (cached == null) {
+            cached = PairedDeviceStore.isPaired(this, address, hit.advertisedName);
+            pairedFlags.put(address, cached);
+        }
+        return cached;
+    }
+
+    private boolean hasKeyCached(ScanHit hit) {
+        String address = hit.device.getAddress();
+        Boolean cached = keyFlags.get(address);
+        if (cached == null) {
+            cached = PairKeyStore.hasForName(this, hit.advertisedName);
+            keyFlags.put(address, cached);
+        }
+        return cached;
+    }
+
     private void renderHits() {
         if (deviceListContainer == null) return;
+        // 每轮渲染重新算标记：配对表/密钥库可能在两轮之间变过
+        pairedFlags.clear();
+        keyFlags.clear();
         deviceListContainer.removeAllViews();
         List<ScanHit> hits = visibleHits();
+        int pairedHits = 0;
+        for (ScanHit hit : hits) {
+            if (isPairedCached(hit)) pairedHits++;
+        }
         if (deviceHintView != null) {
-            int pairedHits = 0;
-            for (ScanHit hit : hits) {
-                if (PairedDeviceStore.isPaired(this, hit.device.getAddress(), hit.advertisedName)) pairedHits++;
-            }
             if (scanning) deviceHintView.setText("扫描中 · " + hits.size() + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
             else if (hits.isEmpty()) deviceHintView.setText("等待扫描");
             else deviceHintView.setText(hits.size() + " 台" + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
@@ -1587,8 +1638,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
             return;
         }
-        for (ScanHit hit : hits) {
-            deviceListContainer.addView(createHitRow(hit));
+        int shown = Math.min(hits.size(), MAX_DEVICE_ROWS);
+        for (int index = 0; index < shown; index++) {
+            ScanHit hit = hits.get(index);
+            deviceListContainer.addView(createHitRow(hit,
+                    isPairedCached(hit), hasKeyCached(hit)));
+        }
+        if (hits.size() > shown) {
+            deviceListContainer.addView(overflowRow(hits.size() - shown));
         }
         if (deviceListScroll != null) {
             deviceListScroll.getLayoutParams().height = dp(287);
@@ -1597,9 +1654,17 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
     }
 
-    private View createHitRow(ScanHit hit) {
+    /** 附近设备过多时只列前若干台，剩下的用一行提示带过，别把几百个 View 全塞进布局。 */
+    private View overflowRow(int remaining) {
+        TextView more = AppUi.mono(this,
+                "还有 " + remaining + " 台设备未显示 · 按信号强度只列前 " + MAX_DEVICE_ROWS + " 台",
+                10, AppUi.DIM);
+        more.setPadding(dp(12), dp(12), dp(12), dp(12));
+        return more;
+    }
+
+    private View createHitRow(ScanHit hit, boolean paired, boolean hasKeyInStore) {
         boolean active = connectedAddress != null && connectedAddress.equals(hit.device.getAddress());
-        boolean paired = PairedDeviceStore.isPaired(this, hit.device.getAddress(), hit.advertisedName);
         LinearLayout row = AppUi.row(this);
         row.setPadding(dp(12), dp(11), dp(12), dp(11));
         row.setMinimumHeight(dp(56));
@@ -1631,9 +1696,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             row.addView(pairedTag, tagLp);
         }
 
-        // 本机存着这台车的会话密码：连上就能免按键，列表里先标出来
-        boolean hasKey = !active && PairKeyStore.hasForName(this, hit.advertisedName);
-        if (hasKey) {
+        // 本机存着这台车的会话密码：连上就能免按键，列表里先标出来（标记在 renderHits 里算好传进来）
+        if (hasKeyInStore && !active) {
             TextView keyTag = AppUi.chip(this, "密钥存在", AppUi.INFO, 0x1F6FD3FF);
             LinearLayout.LayoutParams keyLp = new LinearLayout.LayoutParams(-2, -2);
             keyLp.rightMargin = dp(8);
