@@ -1,10 +1,10 @@
 {
-  "version": "1.5.73",
-  "version_code": 82,
-  "tag": "v1.5.73",
-  "notes": "灯效工坊：移除重复的 Fz mix 2025/2026 目标车型；顶部新增红色兼容性提示（F 通用 / M 座桶打不开 / N 锂电池故障 / 仅半彩屏）",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.73/NinebotLab-1.5.73-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.73-debug.apk",
-  "apk_name": "NinebotLab-1.5.73-debug.apk",
-  "apk_size": 4102623
+  "version": "1.5.76",
+  "version_code": 85,
+  "tag": "v1.5.76",
+  "notes": "基线对齐到 1.5.73（补回密钥复用默认开启、救砖手填密钥、灯效工坊车型去重与兼容性提示卡）；本机密钥认证超时改为弹窗二选一，不再自动覆盖车端密码槽；取消「借用九号官方 App 密钥」；手填密钥不再改动「密钥复用」总开关、解析改用严格 base64",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.76/NinebotLab-1.5.76-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.76-debug.apk",
+  "apk_name": "NinebotLab-1.5.76-debug.apk",
+  "apk_size": 4104363
 }

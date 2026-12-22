@@ -1,7 +1,7 @@
 本目录存放编译好的 debug APK，对应版本见文件名。
 
-当前：`NinebotLab-1.5.73-debug.apk`（versionCode 82）
+当前：`NinebotLab-1.5.76-debug.apk`（versionCode 85）
 
-历史：`NinebotLab-1.5.71-debug.apk`（versionCode 80）、`NinebotLab-1.5.63-debug.apk`（versionCode 72）、`NinebotLab-1.5.56-debug.apk`（versionCode 65）、`NinebotLab-1.5.50-debug.apk`（versionCode 59）
+历史：`NinebotLab-1.5.73-debug.apk`（versionCode 82）、`NinebotLab-1.5.71-debug.apk`（versionCode 80）、`NinebotLab-1.5.63-debug.apk`（versionCode 72）、`NinebotLab-1.5.56-debug.apk`（versionCode 65）、`NinebotLab-1.5.50-debug.apk`（versionCode 59）
 
 `latest.json` 是 App 内更新检测的兜底清单（api.github.com 不可达时读 jsDelivr 上的这份）。

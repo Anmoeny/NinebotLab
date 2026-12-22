@@ -29,7 +29,6 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.InputType;
 import android.text.TextUtils;
-import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -672,23 +671,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     /** 接受 32 位 Hex，或官方备份里的 base64（16 字节，32 字节取前 16）。 */
     private byte[] parseManualKey(String raw) {
-        String text = raw == null ? "" : raw.trim().replaceAll("[\\s:\\-]", "");
-        if (text.isEmpty()) return null;
-        if (text.matches("(?i)[0-9a-f]{32}")) {
-            byte[] out = new byte[16];
-            for (int i = 0; i < 16; i++) {
-                out[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
-            }
-            return out;
-        }
-        try {
-            byte[] data = Base64.decode(text, Base64.DEFAULT);
-            if (data.length == 16) return data;
-            if (data.length == 32) return Arrays.copyOfRange(data, 0, 16);
-        } catch (Exception ignored) {
-            // 落到下面统一报格式错
-        }
-        return null;
+        return PairKeyText.parse(raw);
     }
 
     /** 填了框却没点「存到本机密钥」就开始救砖：这里静默收下，省掉一次白跑的按键配对。 */
@@ -698,7 +681,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (key == null || !PairKeyStore.isUsable(key)) return;
         byte[] existing = PairKeyStore.load(this, sn, null);
         if (existing != null && Arrays.equals(existing, key)) return;
-        AdvancedOptions.setPairKeyReuse(this, true);
+        // 不动「密钥复用」总开关：救砖用本机密钥不看这个开关，
+        // 手填密钥只服务于这台车的救砖，不该顺带改掉用户在高级设置里的选择
         PairKeyStore.save(this, sn, null, key);
         RunLog.add(this, "[RESCUE] 采用手填密钥 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
         refreshRescueKeyState();
@@ -720,12 +704,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             toast("这把密钥是全零 / 全 FF，不是有效密码");
             return;
         }
-        // 用户主动填了密钥，就是要免按键；顺手把复用开关打开，否则存了也不会用
-        boolean wasOff = !AdvancedOptions.pairKeyReuse(this);
-        if (wasOff) AdvancedOptions.setPairKeyReuse(this, true);
+        // 不改「密钥复用」总开关：救砖认本机密钥不看它，刷写页的复用与否仍按你的设置来
         PairKeyStore.save(this, sn, null, key);
         RunLog.add(this, "[RESCUE] 手动密钥已保存 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
-        toast("已保存 · " + sn + " 下次连上直接免按键" + (wasOff ? "（密钥复用已打开）" : ""));
+        toast("已保存 · " + sn + " 下次连上直接免按键");
         refreshRescueKeyState();
     }
 
@@ -2024,7 +2006,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 // 车端对错误的密钥是静默丢弃，不回答任何错误码，所以这里只能看到超时。
                 // 链路是好的，条目先留着：可能是车刚上电，下一次还值得再试一遍。
                 log("[PAIR] 密钥认证无应答（车端静默丢弃）：" + message);
-                status("车辆未响应本机密钥 · 改为按键配对（本次多半是密钥已失效）");
+                status("车辆未响应本机密钥 · 等你选重试或按键配对");
+                confirmAfterTimeout(value);
+                return;
             } else {
                 log("[PAIR] 本机密钥被拒绝：" + message);
                 PairKeyStore.remove(this, serial, connectedAddress);
@@ -2037,6 +2021,37 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
         }));
         return true;
+    }
+
+    /**
+     * 本机密钥认证超时后的分岔口：超时不等于密钥错，
+     * 直接重配会把车端唯一的密码槽换掉（九号官方 App 也会跟着失效），所以让用户选。
+     */
+    private void confirmAfterTimeout(VehicleBleClient.Identity value) {
+        // 认证是异步的：等这 6 秒里用户可能已经退出首页，此时 show() 会抛 BadTokenException
+        if (isFinishing() || isDestroyed()) return;
+        new AppDialog.Builder(this)
+                .setTitle("本机密钥没有回应")
+                .setMessage("车端没有回认证结果。可能是密钥本身对不上，"
+                        + "也可能只是车刚上电或链路抖动。\n\n"
+                        + "重试：同一把密钥再试一次，不动车端。\n"
+                        + "改用按键配对：会覆盖车端唯一的密码槽，九号官方 App 需要回车上重新按键。")
+                .setPositiveButton("重试", (dialog, which) -> {
+                    pairingInProgress = true;
+                    status("重试本机密钥…");
+                    if (!trySavedKey(value)) {
+                        pairingInProgress = false;
+                        executePairing();
+                    }
+                })
+                .setNegativeButton("改用按键配对", (dialog, which) -> {
+                    if (rescueActive) {
+                        beginRescuePairing();
+                    } else {
+                        executePairing();
+                    }
+                })
+                .show();
     }
 
     // --------------------------------------------------------------- firmware
@@ -2776,7 +2791,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 }
                 // 救砖和正常刷写共用同一套认证：本机有可用密钥就先免按键，失败再回落按键配对。
                 // 救砖场景本来就没屏可看，能省一次按键就少一次卡住的机会。
-                if (AdvancedOptions.pairKeyReuse(this) && trySavedKey(value)) {
+                // 这里不看「密钥复用」总开关：开关管的是刷写页要不要自动复用钥，
+                // 救砖用的是你手填进这台车的那把，关掉开关不该让手填的密钥失效。
+                if (trySavedKey(value)) {
                     log("[RESCUE] 走本机密钥免按键认证 sn=" + value.serial);
                     return;
                 }
