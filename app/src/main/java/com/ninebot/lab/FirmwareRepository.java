@@ -94,7 +94,7 @@ final class FirmwareRepository {
     static {
         List<Source> list = new ArrayList<>();
         list.add(new Source("恶世", "EVWD1337/NinebotDebug", "main", "app/src/main/assets"));
-        list.add(new Source("网络收集", "Anmoeny/NinebotLab", "main", "firmware"));
+        list.add(new Source("原厂固件（网络收集）", "Anmoeny/NinebotLab", "main", "firmware"));
         FALLBACK = Collections.unmodifiableList(list);
     }
 
