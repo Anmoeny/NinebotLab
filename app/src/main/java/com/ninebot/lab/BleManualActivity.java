@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -14,10 +16,25 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 报文手册：把常用明文帧摊开，点一条就填回调试台的发送框。
- * 数据与《九号 BLE 报文手册（可复制）》一致，改了手册记得同步这里。
+ * 报文手册：把常用明文帧摊开。
+ *
+ * <p>这里的 hex 全是<b>明文帧</b>（5A A5 LEN 3E 板号 CMD 寄存器 数据）。点一条就会：
+ * 拿当前会话密钥把它们加密发出去，再把回来的应答<b>自动解密</b>，
+ * 按寄存器表翻成人话，直接显示在这一条下面——不用再去调试台手点一次发送。
+ * 未连接或未认证时退回原来的行为：只把明文填回调试台的发送框。
+ *
+ * <p>数据与《九号 BLE 报文手册（可复制）》一致，改了手册记得同步这里。
  */
 public class BleManualActivity extends Activity {
+
+    /** 应答后冷却，和调试台保持一致，避免连点把车端队列打满。 */
+    private static final long COOLDOWN_MS = 220L;
+    /** debugExchange 内部 2.5 s 超时，这里留一点余量。 */
+    private static final long HARDCAP_MS = 3200L;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private TextView statusView;
+    private boolean busy;
 
     /** 分组：{标题, 备注} */
     private static final Object[][] GROUPS = {
@@ -133,6 +150,11 @@ public class BleManualActivity extends Activity {
         setContentView(createContentView());
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        refreshStatus();
+    }
+
     private int dp(float value) {
         return AppUi.dp(this, value);
     }
@@ -158,6 +180,10 @@ public class BleManualActivity extends Activity {
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
         root.addView(header);
+
+        statusView = AppUi.label(this, "");
+        statusView.setPadding(dp(2), 0, dp(2), dp(10));
+        root.addView(statusView);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -198,15 +224,11 @@ public class BleManualActivity extends Activity {
     }
 
     private View createRow(String name, String frame) {
+        LinearLayout wrap = AppUi.column(this);
+
         LinearLayout row = AppUi.row(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(9), 0, dp(9));
-        row.setOnClickListener(view -> {
-            Intent data = new Intent();
-            data.putExtra("frame", frame);
-            setResult(RESULT_OK, data);
-            finish();
-        });
+        row.setPadding(0, dp(9), 0, dp(2));
 
         LinearLayout texts = AppUi.column(this);
         TextView nameView = AppUi.text(this, name, 13, AppUi.TEXT);
@@ -217,8 +239,105 @@ public class BleManualActivity extends Activity {
         texts.addView(frameView);
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        TextView answer = AppUi.mono(this, "", 10f, AppUi.DIM);
+        answer.setTextIsSelectable(true);
+        answer.setPadding(0, dp(2), 0, dp(3));
+
+        row.setOnClickListener(view -> exchange(frame, answer));
+
         TextView fill = AppUi.chip(this, "填入", AppUi.ACCENT, 0x1FC9F451);
+        fill.setOnClickListener(view -> {
+            Intent data = new Intent();
+            data.putExtra("frame", frame);
+            setResult(RESULT_OK, data);
+            finish();
+        });
         row.addView(fill);
-        return row;
+
+        wrap.addView(row);
+        wrap.addView(answer);
+        return wrap;
+    }
+
+    /**
+     * 点一条：用当前会话密钥把这帧明文加密发出去，回包由 VehicleBleClient 解密后
+     * 交给 BleFrameCodec 翻译，结果写回这一条下面。
+     */
+    private void exchange(String frame, TextView answer) {
+        byte[] plain = BleFrameCodec.parseHex(frame);
+        if (plain == null || plain.length == 0) {
+            answer.setTextColor(AppUi.WARN);
+            answer.setText("✗ 这条 hex 解析不了");
+            return;
+        }
+        VehicleBleClient client = VehicleBleClient.active();
+        if (client == null || !client.isLinked()) {
+            answer.setTextColor(AppUi.WARN);
+            answer.setText("✗ 蓝牙未连接 · 回首页连上车辆再点，或点右侧「填入」手动发");
+            refreshStatus();
+            return;
+        }
+        if (!client.isAuthenticated()) {
+            answer.setTextColor(AppUi.WARN);
+            answer.setText("✗ 未完成 Encryption2 认证 · 加密帧发不出去，可先「填入」在调试台按原始模式发");
+            refreshStatus();
+            return;
+        }
+        if (busy) {
+            answer.setTextColor(AppUi.DIM);
+            answer.setText("· 上一帧还在等应答");
+            return;
+        }
+        busy = true;
+        answer.setTextColor(AppUi.DIM);
+        answer.setText("· 加密发送中…");
+        long started = System.currentTimeMillis();
+        // 兜底：正常由 debugExchange 的 2.5 s 超时收尾，这里只防回调彻底不来把状态锁死
+        handler.postDelayed(() -> busy = false, HARDCAP_MS);
+        client.debugExchange(plain, true).whenComplete((reply, error) ->
+                runOnUiThread(() -> {
+                    long cost = System.currentTimeMillis() - started;
+                    StringBuilder text = new StringBuilder();
+                    if (error != null) {
+                        answer.setTextColor(AppUi.WARN);
+                        text.append("✗ ").append(describe(error))
+                                .append(" · ").append(cost).append(" ms");
+                    } else if (reply == null || reply.length == 0) {
+                        answer.setTextColor(AppUi.DIM);
+                        text.append("· 已写入，车端没回内容 · ").append(cost).append(" ms");
+                    } else {
+                        answer.setTextColor(AppUi.TEXT);
+                        text.append("RX·DEC ").append(BleFrameCodec.hexLine(reply))
+                                .append(" · ").append(cost).append(" ms");
+                        List<String> lines = BleFrameCodec.decode(reply);
+                        for (String line : lines) text.append('\n').append("    ").append(line);
+                    }
+                    answer.setText(text.toString());
+                    handler.postDelayed(() -> busy = false, COOLDOWN_MS);
+                }));
+    }
+
+    /** 顶部状态条：说明当前点条目会发生什么，免得没连接时点了没反应以为坏了。 */
+    private void refreshStatus() {
+        if (statusView == null) return;
+        VehicleBleClient client = VehicleBleClient.active();
+        boolean linked = client != null && client.isLinked();
+        boolean auth = client != null && client.isAuthenticated();
+        if (linked && auth) {
+            statusView.setTextColor(AppUi.ACCENT);
+            statusView.setText("已连接 · 点条目即加密发送，应答自动解密显示在下方");
+        } else if (linked) {
+            statusView.setTextColor(AppUi.WARN);
+            statusView.setText("链路已连但未认证 · 加密发不出去，只能用「填入」按原始模式发");
+        } else {
+            statusView.setTextColor(AppUi.DIM);
+            statusView.setText("未连接 · 回首页连上车辆才能加密发送，现在只能点右侧「填入」手动发");
+        }
+    }
+
+    private static String describe(Throwable error) {
+        String message = error == null ? null : error.getMessage();
+        if (message == null || message.isEmpty()) return String.valueOf(error);
+        return message;
     }
 }

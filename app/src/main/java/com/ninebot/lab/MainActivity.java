@@ -195,6 +195,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private String rescueSn;
     private String rescueAddress;
     private boolean rescueFlashStarted;
+    /** 救砖按键配对已经试了几次：救砖时没有屏可看，失败允许自动再来一次，不直接中止。 */
+    private int rescuePairAttempts;
     /** 当前这条 BLE 链路是哪一页建立的：救砖页与刷写页各管各的，互不通用。 */
     private boolean connectionIsRescue;
     private int currentPage = 0;
@@ -1827,6 +1829,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         adoptManualKey(sn);
         rescueActive = true;
         rescueFlashStarted = false;
+        rescuePairAttempts = 0;
         log("\n[RESCUE] start sn=" + sn + " type=" + (rescueTft ? "TFT" : "DIS")
                 + " size=" + firmware.length);
         updateConnectionUi(client.isAuthenticated());
@@ -1906,13 +1909,29 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
         pairingInProgress = true;
         updateConnectionUi(false);
-        status("自动配对中 · 请在 60 秒内按下车辆按键");
+        status(rescuePairAttempts == 0
+                ? "本机密钥没通过 · 自动改用按键配对，请在 60 秒内按下车辆按键"
+                : "再试一次按键配对 · 请在 60 秒内按下车辆按键");
+        log("[RESCUE] 按键配对尝试 #" + (rescuePairAttempts + 1));
         client.pair(identity).whenComplete((key16, error) -> runOnUiThread(() -> {
             pairingInProgress = false;
             if (error != null) {
-                abortRescue("配对失败：" + safeMessage(error));
+                // 救砖时仪表可能停在密码界面、用户也可能来不及按键，
+                // 所以第一次失败不中止，自动再给一次 60 秒窗口。
+                rescuePairAttempts++;
+                if (rescuePairAttempts < 2 && rescueActive) {
+                    log("[RESCUE] 按键配对失败：" + safeMessage(error) + " · 自动重试一次");
+                    status("配对没成功 · 自动再试一次，请重新按下车辆按键");
+                    handler.postDelayed(() -> {
+                        if (rescueActive && !otaInProgress) beginRescuePairing();
+                    }, 600L);
+                    return;
+                }
+                abortRescue("配对失败：" + safeMessage(error)
+                        + "（已自动重试一次，请确认车辆已开机、仪表停在密码界面并贴近仪表）");
                 return;
             }
+            rescuePairAttempts = 0;
             rememberPairKey(key16);
             updateConnectionUi(true);
             if (rescueActive && !otaInProgress) {
@@ -2068,15 +2087,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             String message = safeMessage(error);
             if (message != null && message.contains("超时")) {
                 // 车端对错误的密钥是静默丢弃，不回答任何错误码，所以这里只能看到超时。
-                // 链路是好的，条目先留着：可能是车刚上电，下一次还值得再试一遍。
-                log("[PAIR] 密钥认证无应答（车端静默丢弃）：" + message);
-                status("车辆未响应本机密钥 · 等你选重试或按键配对");
-                confirmAfterTimeout(value);
-                return;
+                // 超时既可能是密钥对不上、也可能只是车刚上电，但用户要的是自动往前走，
+                // 所以不再弹窗询问，直接改用按键配对（条目保留，下次还值得再试一遍）。
+                log((rescueActive ? "[RESCUE] " : "[PAIR] ")
+                        + "密钥认证无应答（车端静默丢弃）：" + message + " · 自动改用按键配对");
+                status("本机密钥无应答 · 已自动改用按键配对…");
             } else {
-                log("[PAIR] 本机密钥被拒绝：" + message);
+                log((rescueActive ? "[RESCUE] " : "[PAIR] ")
+                        + "本机密钥被拒绝：" + message + " · 自动改用按键配对");
                 PairKeyStore.remove(this, serial, connectedAddress);
-                status("本机密钥已失效（车端密码被其他客户端覆盖）· 改为按键配对");
+                status("本机密钥已失效（车端密码被其他客户端覆盖）· 已自动改用按键配对…");
             }
             if (rescueActive) {
                 beginRescuePairing();
@@ -2085,37 +2105,6 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
         }));
         return true;
-    }
-
-    /**
-     * 本机密钥认证超时后的分岔口：超时不等于密钥错，
-     * 直接重配会把车端唯一的密码槽换掉（九号官方 App 也会跟着失效），所以让用户选。
-     */
-    private void confirmAfterTimeout(VehicleBleClient.Identity value) {
-        // 认证是异步的：等这 6 秒里用户可能已经退出首页，此时 show() 会抛 BadTokenException
-        if (isFinishing() || isDestroyed()) return;
-        new AppDialog.Builder(this)
-                .setTitle("本机密钥没有回应")
-                .setMessage("车端没有回认证结果。可能是密钥本身对不上，"
-                        + "也可能只是车刚上电或链路抖动。\n\n"
-                        + "重试：同一把密钥再试一次，不动车端。\n"
-                        + "改用按键配对：会覆盖车端唯一的密码槽，九号官方 App 需要回车上重新按键。")
-                .setPositiveButton("重试", (dialog, which) -> {
-                    pairingInProgress = true;
-                    status("重试本机密钥…");
-                    if (!trySavedKey(value)) {
-                        pairingInProgress = false;
-                        executePairing();
-                    }
-                })
-                .setNegativeButton("改用按键配对", (dialog, which) -> {
-                    if (rescueActive) {
-                        beginRescuePairing();
-                    } else {
-                        executePairing();
-                    }
-                })
-                .show();
     }
 
     // --------------------------------------------------------------- firmware

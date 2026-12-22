@@ -1,10 +1,10 @@
 {
-  "version": "1.5.78",
-  "version_code": 87,
-  "tag": "v1.5.78",
-  "notes": "修 1.5.77 引入的「一台设备都搜不到」：撤掉扫描设置里的 setReportDelay，ALL_MATCHES 配批量上报后不少 ROM 的 onBatchScanResults 不回调、包全丢在系统层。降卡顿改为只在 UI 侧做：合并重绘 + 40 行上限 + 配对/密钥标记缓存，不依赖系统批量上报。运行日志新增 [SCAN] done raw=N hits=M 扫描诊断，一眼分清「没收到包」还是「过滤筛掉了」",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.78/NinebotLab-1.5.78-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.78-debug.apk",
-  "apk_name": "NinebotLab-1.5.78-debug.apk",
-  "apk_size": 4105839
+  "version": "1.5.81",
+  "version_code": 90,
+  "tag": "v1.5.81",
+  "notes": "救砖模式与刷写页走同一套自动回退：本机密钥认证无应答或被拒，直接自动改用按键配对，不停下来问、也不中止救砖（补了 [RESCUE] 日志前缀便于排查）。救砖按键配对失败不再立刻中止，自动再给一次 60 秒窗口，第二次仍失败才中止并说明原因；每次点开始救砖都会清零重试计数。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.81/NinebotLab-1.5.81-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.81-debug.apk",
+  "apk_name": "NinebotLab-1.5.81-debug.apk",
+  "apk_size": 4109347
 }
