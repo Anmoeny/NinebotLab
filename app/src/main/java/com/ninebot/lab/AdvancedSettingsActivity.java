@@ -1,5 +1,6 @@
 package com.ninebot.lab;
 
+import android.app.AlertDialog;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -16,6 +17,8 @@ public class AdvancedSettingsActivity extends Activity {
     private Switch rawSwitch;
     private TextView stateHint;
     private TextView keyStateView;
+    private TextView clearVehicleButton;
+    private TextView clearAllButton;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -147,22 +150,59 @@ public class AdvancedSettingsActivity extends Activity {
         keyStateView.setPadding(0, dp(10), 0, 0);
         card.addView(keyStateView);
 
-        TextView clear = AppUi.button(this, "清除本机密钥", false);
+        TextView clear = AppUi.button(this, "清除当前车辆密钥", false);
+        clearVehicleButton = clear;
         clear.setOnClickListener(view -> {
             VehicleBleClient client = VehicleBleClient.active();
             String serial = client == null ? null : client.currentSerial();
             String address = client == null ? null : client.currentAddress();
+            if (serial == null || serial.isEmpty()) {
+                RunLog.add(this, "[ADV] 清除当前车辆密钥：未连接车辆，已忽略（要清空整库用「清除全部密钥」）");
+                refreshKeyState();
+                return;
+            }
             PairKeyStore.remove(this, serial, address);
-            RunLog.add(this, "[ADV] 已清除本机密钥 "
-                    + (serial == null || serial.isEmpty() ? "（全部）" : serial));
+            MainActivity.forgetSessionKey(serial, address);
+            RunLog.add(this, "[ADV] 已清除本机密钥 " + serial);
             refreshKeyState();
         });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(42));
         params.topMargin = dp(12);
         card.addView(clear, params);
 
+        TextView clearAll = AppUi.button(this, "清除全部密钥", false);
+        clearAllButton = clearAll;
+        clearAll.setOnClickListener(view -> confirmClearAllKeys());
+        LinearLayout.LayoutParams allParams = new LinearLayout.LayoutParams(-1, dp(42));
+        allParams.topMargin = dp(8);
+        card.addView(clearAll, allParams);
+
         refreshKeyState();
         return card;
+    }
+
+    /** 清空整库：二次确认，写一条运行日志。 */
+    private void confirmClearAllKeys() {
+        final int stored = PairKeyStore.count(this);
+        if (stored <= 0) {
+            RunLog.add(this, "[ADV] 清除全部密钥：本机没有已存密钥");
+            refreshKeyState();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清除全部密钥")
+                .setMessage("将删除本机保存的 " + stored + " 把车辆会话密钥，"
+                        + "连同救砖页填过的那几把、以及本次运行内存里的临时密钥，删除后无法恢复。\n\n"
+                        + "车端密码槽不受影响，但下次连接每一台车都要按车上按键重新配对一次。")
+                .setPositiveButton("全部清除", (dialog, which) -> {
+                    PairKeyStore.remove(this, null, null);
+                    MainActivity.forgetAllSessionKeys();
+                    RunLog.add(this, "[ADV] 已清除全部本机密钥 " + stored
+                            + " 条（含救砖页填过的与本次运行内存里的临时密钥）");
+                    refreshKeyState();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 序列号、密钥指纹、存储条数与开关状态，一次刷完。 */
@@ -193,6 +233,17 @@ public class AdvancedSettingsActivity extends Activity {
                 .append(" · 复用：").append(reuse ? "开启" : "关闭");
         keyStateView.setText(builder.toString());
         keyStateView.setTextColor(reuse ? AppUi.DIM : AppUi.DIM);
+
+        boolean hasVehicle = serial != null && !serial.isEmpty();
+        if (clearVehicleButton != null) {
+            clearVehicleButton.setEnabled(hasVehicle);
+            clearVehicleButton.setAlpha(hasVehicle ? 1f : 0.45f);
+        }
+        if (clearAllButton != null) {
+            clearAllButton.setText(stored > 0 ? "清除全部密钥（" + stored + " 条）" : "清除全部密钥");
+            clearAllButton.setEnabled(stored > 0);
+            clearAllButton.setAlpha(stored > 0 ? 1f : 0.45f);
+        }
     }
 
     /** TFT 写入兼容开关：逐包等确认，绕开「窗口被拒 status=1」。 */

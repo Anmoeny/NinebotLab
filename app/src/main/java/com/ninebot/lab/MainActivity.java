@@ -57,6 +57,8 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Arrays;
 import java.util.Date;
@@ -199,10 +201,25 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private PopupWindow devicePicker;
     private TextView windowStatusView;
     private LinearLayout dashSessionKeyRow;
+    private TextView firmwareStatusView;
+    private TextView fwDisValueView;
+    private TextView fwMcuValueView;
+    private TextView fwBmsValueView;
+    private TextView fwEcuValueView;
+    private Thread firmwareThread;
+    private boolean firmwareBusy;
+    private boolean firmwareLoaded;
+    private int firmwareAttempts;
+    /** 版本寄存器都在板 0x01，由仪表代答 MCU / BMS / ECU 的版本（见 TraceDebug 固件版本读取机制）。 */
+    private static final int[] FIRMWARE_REGISTERS = {0x1A, 0x28, 0x30, 0x4C};
+    private static final int FW_MAX_ATTEMPTS = 3;
     private TextView dashSessionKeyView;
     private String sessionKeyHex;
     /** 只在本次运行里有效的密钥（root 读取 / 手填），配对成功过的才允许落盘。 */
     private final Map<String, byte[]> sessionKeys = new ConcurrentHashMap<>();
+    /** 高级设置要能清掉本进程内存里的临时密钥，所以留一个弱引用。 */
+    private static java.lang.ref.WeakReference<MainActivity> currentInstance =
+            new java.lang.ref.WeakReference<>(null);
     private TextView tabFlashView;
     private TextView tabRescueView;
     private TextView flashLinkView;
@@ -237,6 +254,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean rescueFlashStarted;
     /** 救砖按键配对已经试了几次：救砖时没有屏可看，失败允许自动再来一次，不直接中止。 */
     private int rescuePairAttempts;
+    /** root 从九号出行库里读来的密钥 id：认证成功后要把这把补写进本机库。 */
+    private final java.util.Set<String> rootKeyIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** trySavedKey 用 root 密钥发起认证时挂在这里；认证成功由 onAuthenticated 落盘，失败/断开就丢掉。 */
+    private String pendingRootSerial;
+    private String pendingRootAddress;
+    private byte[] pendingRootKey;
+
+    /** 由「开始救砖」触发的切页不弹教程：那是流程入口，别拿弹窗挡在前面。 */
+    private boolean suppressRescueTutorial;
     /** 已经往运行日志里记过「可直接开始救砖」的序列号，反复切页只记一次。 */
     private String rescueKeyNotifiedSn;
     /** 当前这条 BLE 链路是哪一页建立的：救砖页与刷写页各管各的，互不通用。 */
@@ -252,6 +278,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        currentInstance = new java.lang.ref.WeakReference<>(this);
         getWindow().setStatusBarColor(AppUi.BG);
         getWindow().setNavigationBarColor(AppUi.BG);
         VehicleModelCatalog.load(this);
@@ -729,8 +756,214 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         hint.setPadding(dp(4), 0, dp(4), 0);
         body.addView(hint);
 
+        body.addView(AppUi.space(this, 12));
+        body.addView(buildFirmwareCard());
+
         scroll.addView(body);
         return scroll;
+    }
+
+    /** 首页固件版本卡：认证通过后自动读一次，断开即清回 --。 */
+    private View buildFirmwareCard() {
+        LinearLayout card = AppUi.card(this);
+
+        LinearLayout head = AppUi.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = AppUi.text(this, "固件版本", 13.5f, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        title.setSingleLine(true);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        firmwareStatusView = AppUi.mono(this, "未连接", 9.5f, AppUi.DIM);
+        firmwareStatusView.setSingleLine(true);
+        firmwareStatusView.setGravity(Gravity.END);
+        firmwareStatusView.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(firmwareStatusView, new LinearLayout.LayoutParams(dp(96), -2));
+        card.addView(head);
+
+        fwDisValueView = addFirmwareRow(card, "仪表 DIS", "板 0x01 · 0x1A");
+        fwMcuValueView = addFirmwareRow(card, "MCU 主控", "板 0x01 · 0x28");
+        fwBmsValueView = addFirmwareRow(card, "BMS 电池", "板 0x01 · 0x30");
+        fwEcuValueView = addFirmwareRow(card, "ECU 中控", "板 0x01 · 0x4C");
+
+        TextView note = AppUi.mono(this,
+                "四条版本都由仪表代答，不单独访问 MCU / BMS / ECU · 认证后自动读取", 9.5f, AppUi.DIM);
+        note.setLineSpacing(dp(2), 1f);
+        note.setPadding(0, dp(12), 0, 0);
+        card.addView(note);
+        return card;
+    }
+
+    /** 每项两行：上面标签行（标签 + 寄存器），下面版本值，长版本号不会再挤掉标签。 */
+    private TextView addFirmwareRow(LinearLayout parent, String title, String register) {
+        LinearLayout block = AppUi.column(this);
+
+        LinearLayout titleRow = AppUi.row(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = AppUi.text(this, title, 13, AppUi.TEXT);
+        label.setSingleLine(true);
+        titleRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView reg = AppUi.mono(this, register, 9.5f, AppUi.DIM);
+        reg.setSingleLine(true);
+        titleRow.addView(reg);
+        block.addView(titleRow);
+
+        TextView value = AppUi.mono(this, "--", 15, AppUi.DIM);
+        value.setTypeface(AppUi.MEDIUM);
+        value.setSingleLine(true);
+        value.setPadding(0, dp(4), 0, 0);
+        block.addView(value);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(13);
+        parent.addView(block, params);
+        return value;
+    }
+
+    /** 认证后起一条后台线程串行读四条版本寄存器，读完在 UI 线程收尾。 */
+    private void refreshFirmwareInfo() {
+        if (firmwareBusy || firmwareLoaded) return;
+        if (client == null || !client.isAuthenticated() || otaInProgress) return;
+        if (firmwareAttempts >= FW_MAX_ATTEMPTS) return;
+        firmwareBusy = true;
+        firmwareAttempts++;
+        if (firmwareStatusView != null && firmwareAttempts == 1) {
+            firmwareStatusView.setText("读取中…");
+            firmwareStatusView.setTextColor(AppUi.DIM);
+        }
+        final VehicleBleClient target = client;
+        Thread worker = new Thread(() -> runFirmwareRead(target), "ninebot-fw-info");
+        firmwareThread = worker;
+        worker.start();
+    }
+
+    /** 后台线程：逐条读、逐条回 UI 刷值，中间留 120ms 间隔，别把链路塞满。 */
+    private void runFirmwareRead(VehicleBleClient target) {
+        final Thread self = Thread.currentThread();
+        boolean[] ok = new boolean[FIRMWARE_REGISTERS.length];
+        for (int i = 0; i < FIRMWARE_REGISTERS.length; i++) {
+            if (Thread.currentThread().isInterrupted()) break;
+            if (target != client) break; // 换车 / 断开：这批结果作废
+            int register = FIRMWARE_REGISTERS[i];
+            // 第一轮带长度参数（0x02）；这轮没应答再发一次空载荷 —— 照 TraceDebug 的两轮做法
+            int raw = exchangeFirmwareRegister(target, registerReadFrame(register, 2), register);
+            if (raw < 0) raw = exchangeFirmwareRegister(target, registerEmptyFrame(register), register);
+            ok[i] = raw >= 0;
+            final int index = i;
+            final int value = raw;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                applyFirmwareValue(index, value);
+            });
+            if (i + 1 < FIRMWARE_REGISTERS.length) {
+                try {
+                    Thread.sleep(120L);
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        boolean allOk = true;
+        for (boolean value : ok) {
+            if (!value) {
+                allOk = false;
+                break;
+            }
+        }
+        final boolean done = allOk;
+        runOnUiThread(() -> {
+            if (firmwareThread != self) return; // 已被新一轮读取或重置接管
+            firmwareBusy = false;
+            firmwareThread = null;
+            if (isFinishing() || isDestroyed()) return;
+            firmwareLoaded = done;
+            updateFirmwareStatus(done);
+        });
+    }
+
+    /** 后台线程里等一帧应答：超时 / 中断 / 异常都算这一条没读到。 */
+    private int exchangeFirmwareRegister(VehicleBleClient target, byte[] frame, int register) {
+        try {
+            byte[] reply = target.debugExchange(frame, true).get(3, TimeUnit.SECONDS);
+            return firmwareRaw(replyPayload(reply, register));
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+            return -1;
+        } catch (Exception error) {
+            return -1;
+        }
+    }
+
+    private void applyFirmwareValue(int index, int raw) {
+        TextView target = firmwareViewAt(index);
+        if (target == null) return;
+        if (raw < 0) {
+            target.setText("--");
+            target.setTextColor(AppUi.DIM);
+            return;
+        }
+        target.setText(formatFirmwareVersion(raw));
+        target.setTextColor(AppUi.TEXT);
+    }
+
+    private TextView firmwareViewAt(int index) {
+        switch (index) {
+            case 0: return fwDisValueView;
+            case 1: return fwMcuValueView;
+            case 2: return fwBmsValueView;
+            case 3: return fwEcuValueView;
+            default: return null;
+        }
+    }
+
+    private void updateFirmwareStatus(boolean allOk) {
+        if (firmwareStatusView == null) return;
+        if (allOk) {
+            firmwareStatusView.setText("已读取");
+            firmwareStatusView.setTextColor(AppUi.ACCENT);
+        } else {
+            firmwareStatusView.setText("部分无应答");
+            firmwareStatusView.setTextColor(AppUi.WARN);
+        }
+    }
+
+    /** 断开 / 换车时把版本卡清回空态，并中断还在跑的读取线程。 */
+    private void resetFirmwareInfo() {
+        firmwareBusy = false;
+        firmwareLoaded = false;
+        firmwareAttempts = 0;
+        if (firmwareThread != null) {
+            firmwareThread.interrupt();
+            firmwareThread = null;
+        }
+        TextView[] views = {fwDisValueView, fwMcuValueView, fwBmsValueView, fwEcuValueView};
+        for (TextView view : views) {
+            if (view == null) continue;
+            view.setText("--");
+            view.setTextColor(AppUi.DIM);
+        }
+        if (firmwareStatusView != null) {
+            firmwareStatusView.setText("未连接");
+            firmwareStatusView.setTextColor(AppUi.DIM);
+        }
+    }
+
+    /** 2 字节版本裸值：v = (b1 << 8) | b0，回 -1 表示这次没读到。 */
+    private static int firmwareRaw(byte[] data) {
+        if (data == null || data.length < 2) return -1;
+        int b0 = data[0] & 0xFF;
+        int b1 = data[1] & 0xFF;
+        int raw = (b1 << 8) | b0;
+        if (raw == 0 || raw == 0xFFFF) return -1;
+        return raw;
+    }
+
+    /** 显示规则照 McuIdentity.formatVersion：V{b1}.{b0 高四位}.{b0 低四位} (0x%03X)。 */
+    private static String formatFirmwareVersion(int raw) {
+        int b0 = raw & 0xFF;
+        int b1 = (raw >> 8) & 0xFF;
+        return String.format(Locale.US, "V%d.%d.%d (0x%03X)",
+                b1, (b0 >> 4) & 0x0F, b0 & 0x0F, raw);
     }
 
     private void startDashboardPolling() {
@@ -746,7 +979,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private void refreshDashboardTelemetry() {
-        if (dashboardBusy) return;
+        if (dashboardBusy || firmwareBusy) return;
         if (client == null || !client.isAuthenticated() || otaInProgress) {
             updateDashboardTelemetry(null, null);
             return;
@@ -763,11 +996,20 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     runOnUiThread(() -> updateDashboardTelemetry(null, null));
                     return null;
                 })
-                .whenComplete((value, error) -> dashboardBusy = false);
+                .whenComplete((value, error) -> {
+                    dashboardBusy = false;
+                    refreshFirmwareInfo();
+                });
     }
 
     private static byte[] registerReadFrame(int register, int length) {
         byte[] frame = VehicleBleClient.debugFrame(0x01, 0x01, register, new byte[]{(byte) length});
+        return BleFrameCodec.appendChecksum(frame);
+    }
+
+    /** 空载荷兜底帧：带长度参数那轮超时后再发一次。 */
+    private static byte[] registerEmptyFrame(int register) {
+        byte[] frame = VehicleBleClient.debugFrame(0x01, 0x01, register, new byte[0]);
         return BleFrameCodec.appendChecksum(frame);
     }
 
@@ -981,6 +1223,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     /** 第一次进救砖页自动弹教程；之后靠右上角「使用教程」随时翻。 */
     private void maybeShowRescueTutorialOnce() {
         if (AdvancedOptions.rescueTutorialSeen(this)) return;
+        if (suppressRescueTutorial) return;        // 从「开始救砖」进来的：直接开跑，不弹教程
         if (otaInProgress || rescueActive) return; // 流程已经开始，别拿弹窗挡路
         AdvancedOptions.setRescueTutorialSeen(this, true);
         showRescueTutorial();
@@ -2068,6 +2311,17 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             status("正在读取本机车辆…");
             return;
         }
+        // 改用 root 读本机车辆就先把掉上一轮列表：不这样做的话，上一轮扫到的附近设备
+        // 会和这次读到的本机记录混在一张表里，用户没法判断哪些是这台车用过的。
+        if (scanning) stopScan();
+        boolean listDirty = !scanHits.isEmpty() || !rootHits.isEmpty();
+        scanHits.clear();
+        rootHits.clear();
+        pairedFlags.clear();
+        keyFlags.clear();
+        scanRawResults.set(0);
+        renderHits();
+        if (listDirty) log("[ROOT] cleared device list before root read");
         rootReadInFlight = true;
         if (rootReadButton != null) rootReadButton.setEnabled(false);
         status("正在用 root 读取九号出行本机数据库…弹窗请点「允许」");
@@ -2117,7 +2371,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             // 只放内存：root 读来的是官方 App 的会话密码，没在本软件里配对过，
             // 不能写进本机密钥库，只在本次运行里用来免按键
             rememberSessionKey(vehicle.sn, vehicle.mac, vehicle.password16);
-            if (hasSessionKey(vehicle.sn, vehicle.mac)) keyed++;
+            if (hasSessionKey(vehicle.sn, vehicle.mac)) {
+                keyed++;
+                // 打上「这条来自 root」的标记：它要是真能认证通过，就说明是本车有效的密钥，可以落盘
+                String rootId = memoryKeyId(vehicle.sn, vehicle.mac);
+                if (rootId != null) rootKeyIds.add(rootId);
+            }
             log("[ROOT] " + vehicle.mac + " sn=" + vehicle.sn + " type=" + vehicle.deviceType
                     + " key=" + (vehicle.password16 == null ? "—" : "16B"));
 
@@ -2499,6 +2758,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         pairingInProgress = false;
         lastConnectHit = hit;
         connectionIsRescue = asRescue;
+        resetFirmwareInfo();
         client.connect(hit.device, hit.advertisedName);
         String label = VehicleModelCatalog.displayName(hit.advertisedName);
         status("正在连接 " + (label == null ? hit.shortAddress() : label) + "…");
@@ -2530,7 +2790,13 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             switchToRescue();
             return;
         }
-        switchToRescue();
+        // 点「开始救砖」就直接开跑：这次切页不弹教程，也不弹任何「没有密钥」的确认
+        suppressRescueTutorial = true;
+        try {
+            switchToRescue();
+        } finally {
+            suppressRescueTutorial = false;
+        }
         String sn = rescueSnInput == null ? "" : rescueSnInput.getText().toString().trim().toUpperCase(Locale.US);
         if (!sn.matches("[A-Z0-9]{12,16}")) {
             status("请先输入设备序列号（14 位字母数字）。");
@@ -2674,7 +2940,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         pairingInProgress = true;
         updateConnectionUi(false);
         status(rescuePairAttempts == 0
-                ? "本机密钥没通过 · 自动改用按键配对，请在 60 秒内按下车辆按键"
+                ? "开始救砖 · 正在自动配对，请在 60 秒内按下车辆按键"
                 : "再试一次按键配对 · 请在 60 秒内按下车辆按键");
         log("[RESCUE] 按键配对尝试 #" + (rescuePairAttempts + 1));
         client.pair(identity).whenComplete((key16, error) -> runOnUiThread(() -> {
@@ -2696,7 +2962,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 return;
             }
             rescuePairAttempts = 0;
-            rememberPairKey(key16);
+            rememberRescuePairKey(key16);
             sessionKeyHex = PairKeyStore.isUsable(key16) ? hexOf(key16) : null;
             updateConnectionUi(true);
             refreshSessionKeyRow();
@@ -2833,6 +3099,75 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return id == null ? null : sessionKeys.get(id);
     }
 
+    /**
+     * 清空本机库时，把本次运行内存里的临时密钥一起忘掉 ——
+     * 否则首页和救砖页还会拿着 root 读来 / 手填的那把，看着像没清干净。
+     */
+    static void forgetAllSessionKeys() {
+        MainActivity activity = currentInstance == null ? null : currentInstance.get();
+        if (activity == null) return;
+        activity.sessionKeys.clear();
+        activity.sessionKeyHex = null;
+        activity.refreshRescueKeyState();
+        activity.refreshHeroKeyHint();
+        activity.refreshSessionKeyRow();
+        activity.renderHits();
+    }
+
+    /** 只清某台车的内存密钥（清当前车辆时用）。 */
+    static void forgetSessionKey(String serial, String address) {
+        MainActivity activity = currentInstance == null ? null : currentInstance.get();
+        if (activity == null) return;
+        String id = memoryKeyId(serial, address);
+        if (id != null) activity.sessionKeys.remove(id);
+        activity.refreshRescueKeyState();
+        activity.refreshHeroKeyHint();
+        activity.refreshSessionKeyRow();
+    }
+
+    /**
+     * root 读到的密钥认证通过 —— 说明这台车确实吃这把，
+     * 不再只当本次运行的临时密钥，补写进本机库，下次连车直接免按键。
+     */
+    private void persistPendingRootKey() {
+        byte[] key = pendingRootKey;
+        String serial = pendingRootSerial;
+        String address = pendingRootAddress;
+        pendingRootKey = null;
+        pendingRootSerial = null;
+        pendingRootAddress = null;
+        if (key == null || !PairKeyStore.isUsable(key)) return;
+        PairKeyStore.save(this, serial, address, key);
+        rememberSessionKey(serial, address, key);
+        String id = memoryKeyId(serial, address);
+        if (id != null) rootKeyIds.remove(id);
+        log("[PAIR] root 密钥认证成功 · 已写入本机库 sn="
+                + (serial == null ? "?" : serial) + " fp=" + PairKeyStore.fingerprint(key));
+    }
+
+    /**
+     * 救砖配对成功：不受「密钥复用」总开关影响，一律落盘。
+     * 按身份里的 SN + 当前蓝牙地址存一份（正常连接那边就靠这条免按键），
+     * 用户手填的救砖 SN 若与身份 SN 不同，再补存一条，保证两个入口都能命中。
+     */
+    private void rememberRescuePairKey(byte[] key16) {
+        if (key16 == null || !PairKeyStore.isUsable(key16)) {
+            log("[RESCUE] 配对成功但密钥异常（全零），本轮不记录");
+            return;
+        }
+        String serial = keySerial();
+        PairKeyStore.save(this, serial, connectedAddress, key16);
+        rememberSessionKey(serial, connectedAddress, key16);
+        String rescue = rescueSerial();
+        if (rescue.matches("[A-Z0-9]{12,16}")
+                && (serial == null || !rescue.equalsIgnoreCase(serial))) {
+            PairKeyStore.save(this, rescue, rescueAddress, key16);
+            rememberSessionKey(rescue, rescueAddress, key16);
+        }
+        log("[RESCUE] 密钥已写入本机库，正常连接可直接复用 sn=" + (serial == null ? "?" : serial)
+                + " fp=" + PairKeyStore.fingerprint(key16));
+    }
+
     /** 配对成功就把 16 字节会话密码按 SN 落盘；复用开关关着就完全不写。 */
     private void rememberPairKey(byte[] key16) {
         if (key16 == null || !AdvancedOptions.pairKeyReuse(this)) return;
@@ -2857,6 +3192,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean trySavedKey(VehicleBleClient.Identity value) {
         String serial = value == null ? null : value.serial;
         if (serial == null || serial.isEmpty()) return false;
+        byte[] stored = PairKeyStore.load(this, serial, connectedAddress);
         byte[] saved = lookupSessionKey(serial, connectedAddress);
         if (saved == null) {
             log("[PAIR] 本机没有 " + serial + " 的有效密钥，走按键配对");
@@ -2875,6 +3211,20 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             // 所以这里既不删也不跳过，照常用本机密钥试一次：真不对，车端静默丢弃 → 超时 → 自动回落按键。
             log("[PAIR] 车端 saved_key=0 · 仍先试本机密钥（关机 / 黑屏时该标志可能尚未就绪）");
         }
+        // 本机库里没有、但这次是从 root 读来的：先不动库，等认证真的通过再补写
+        String memId = memoryKeyId(serial, connectedAddress);
+        boolean fromRoot = (stored == null || !PairKeyStore.isUsable(stored))
+                && memId != null && rootKeyIds.contains(memId);
+        if (fromRoot) {
+            pendingRootSerial = serial;
+            pendingRootAddress = connectedAddress;
+            pendingRootKey = saved.clone();
+            log("[PAIR] 本次使用的是 root 读到的密钥 · 认证通过后写入本机库");
+        } else {
+            pendingRootSerial = null;
+            pendingRootAddress = null;
+            pendingRootKey = null;
+        }
         pairingInProgress = true;
         updateConnectionUi(false);
         status("已找到本机密钥 · 正在免按键认证…");
@@ -2882,6 +3232,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         client.login(value, saved).whenComplete((unused, error) -> runOnUiThread(() -> {
             if (error == null) return; // 成功由 onAuthenticated 收尾
             pairingInProgress = false;
+            pendingRootSerial = null;
+            pendingRootAddress = null;
+            pendingRootKey = null;
             String message = safeMessage(error);
             if (message != null && message.contains("超时")) {
                 // 车端对错误的密钥是静默丢弃，不回答任何错误码，所以这里只能看到超时。
@@ -3712,6 +4065,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (isFinishing() || isDestroyed()) return;
             pairingInProgress = false;
             connectRetries = 0;
+            persistPendingRootKey();
             rememberPairedDevice();
             updateConnectionUi(true);
             log("\n[AUTH] ok · DIS + TFT ready");
@@ -3740,6 +4094,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             connectionIsRescue = false;
             pairingInProgress = false;
             tftStopRequested = false;
+            pendingRootSerial = null;
+            pendingRootAddress = null;
+            pendingRootKey = null;
+            resetFirmwareInfo();
             boolean stoppedByUser = userStopRequested;
             userStopRequested = false;
             wifiStopRequested = false;
@@ -4026,6 +4384,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (linkWindow != null && linkWindow.isShowing()) linkWindow.dismiss();
         linkWindow = null;
         RawBleLog.end(this);
+        resetFirmwareInfo(); // 顺手中断还在跑的版本读取线程
         handler.removeCallbacksAndMessages(null);
         if (scanning && scanner != null) {
             try {
