@@ -9,6 +9,8 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
@@ -139,6 +141,12 @@ final class VehicleBleClient {
     private boolean savedKey;
     private boolean highPrioritySet;
     private long connectAtMs;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    /** 每次发起连接递增的令牌：延迟建链、CCCD 重试都先核对它，避免旧任务干扰新连接。 */
+    private long connectToken;
+    private String connectingAddress;
+    private int cccdAttempts;
+    private static final int MAX_CCCD_ATTEMPTS = 3;
     private volatile boolean otaInProgress;
     private volatile boolean otaAbortRequested;
 
@@ -149,7 +157,21 @@ final class VehicleBleClient {
     }
 
     synchronized void connect(BluetoothDevice device, String advertisedName) {
+        String address = null;
+        try {
+            address = device.getAddress();
+        } catch (SecurityException ignored) {
+        }
+        // 同一台车正在建链就别再打断一次：连续点选设备会把刚建立的 GATT 顶掉，
+        // 表现就是服务发现后写不进通知描述符
+        if (address != null && address.equals(connectingAddress) && gatt != null) {
+            listener.onLog("忽略重复连接请求（同一设备正在连接中）");
+            return;
+        }
         disconnect("正在重新建立车辆连接", new IllegalStateException("Bluetooth connection replaced"), false);
+        connectingAddress = address;
+        cccdAttempts = 0;
+        final long token = ++connectToken;
         RawBleLog.start(context);
         RawBleLog.note(context, "连接设备 " + (advertisedName == null ? "?" : advertisedName));
         receiveBuffer.reset();
@@ -174,13 +196,19 @@ final class VehicleBleClient {
             listener.onStatus("正在建立 GATT 连接…");
             connectAtMs = System.currentTimeMillis();
             highPrioritySet = false;
+            // 上一次的 GATT client 接口在 close() 后还要几十毫秒才真正释放，
+            // 立刻 connectGatt 会拿到刚被释放的接口，症状就是能连上却写不进 CCCD
+            handler.postDelayed(() -> openGatt(device, token), 160L);
+        } catch (SecurityException error) {
+            handlePermissionRevoked(error);
+        }
+    }
+
+    private synchronized void openGatt(BluetoothDevice device, long token) {
+        if (token != connectToken) return;
+        try {
             if (Build.VERSION.SDK_INT >= 23) {
-                gatt = device.connectGatt(
-                        context,
-                        false,
-                        gattCallback,
-                        BluetoothDevice.TRANSPORT_LE
-                );
+                gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
             } else {
                 gatt = device.connectGatt(context, false, gattCallback);
             }
@@ -1651,6 +1679,10 @@ final class VehicleBleClient {
     }
 
     private synchronized void disconnect(String reason, Throwable error, boolean notifyListener) {
+        // 让还没执行的延迟建链 / CCCD 重试全部作废，否则用户点「断开」后又被它们接回去
+        connectToken++;
+        connectingAddress = null;
+        cccdAttempts = 0;
         RawBleLog.note(context, "断开：" + reason);
         RawBleLog.end(context);
         authenticated = false;
@@ -1669,6 +1701,8 @@ final class VehicleBleClient {
 
     synchronized void close() {
         disconnect();
+        connectToken++;
+        handler.removeCallbacksAndMessages(null);
         scheduler.shutdownNow();
     }
 
@@ -2034,12 +2068,12 @@ final class VehicleBleClient {
         }
         try {
             if (!gatt.setCharacteristicNotification(rx, true)) {
-                fail("无法启用车辆通知");
+                retryEnableNotifications("无法启用车辆通知");
                 return;
             }
             BluetoothGattDescriptor descriptor = rx.getDescriptor(CCCD);
             if (descriptor == null) {
-                fail("车辆通知描述符缺失");
+                retryEnableNotifications("车辆通知描述符缺失");
                 return;
             }
             boolean indicationOnly =
@@ -2054,10 +2088,46 @@ final class VehicleBleClient {
             writeInProgress = true;
             if (!gatt.writeDescriptor(descriptor)) {
                 writeInProgress = false;
-                fail("无法写入通知描述符");
+                retryEnableNotifications("无法写入通知描述符");
             }
         } catch (SecurityException error) {
             handlePermissionRevoked(error);
+        }
+    }
+
+    /**
+     * CCCD 写不进去在部分 ROM / 刚重连时很常见：先刷一次 GATT 缓存，再退避重试几次。
+     * 超过上限才真正判失败，避免用户点一次就报「无法写入通知符」。
+     */
+    private void retryEnableNotifications(String reason) {
+        cccdAttempts++;
+        if (cccdAttempts > MAX_CCCD_ATTEMPTS) {
+            fail(reason + "（已重试 " + MAX_CCCD_ATTEMPTS + " 次）");
+            return;
+        }
+        String stage = "第 " + cccdAttempts + "/" + MAX_CCCD_ATTEMPTS + " 次重试";
+        listener.onLog("CCCD " + reason + " · " + stage);
+        listener.onStatus("通知通道未就绪，" + stage + "…");
+        if (cccdAttempts == 1) refreshGattCache();
+        final BluetoothGatt target = gatt;
+        handler.postDelayed(() -> {
+            synchronized (VehicleBleClient.this) {
+                if (gatt == null || gatt != target) return;
+                enableNotifications();
+            }
+        }, 250L * cccdAttempts);
+    }
+
+    /** 反射刷掉系统里的 GATT 服务缓存，服务/特征描述符过期时靠它复原。 */
+    private void refreshGattCache() {
+        BluetoothGatt target = gatt;
+        if (target == null) return;
+        try {
+            java.lang.reflect.Method method = target.getClass().getMethod("refresh");
+            method.invoke(target);
+            listener.onLog("已请求刷新 GATT 缓存");
+        } catch (Throwable error) {
+            listener.onLog("刷新 GATT 缓存不可用：" + error.getClass().getSimpleName());
         }
     }
 
@@ -2212,6 +2282,8 @@ final class VehicleBleClient {
                 if (callbackGatt != gatt) return;
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                     negotiatedMtu = 23;
+                    connectingAddress = null;
+                    cccdAttempts = 0;
                     timing("GATT 已连接");
                     listener.onStatus("GATT 已连接，正在协商 MTU…");
                     try {
@@ -2296,9 +2368,13 @@ final class VehicleBleClient {
                 if (callbackGatt != gatt) return;
                 clearWriteInProgress();
                 if (status == BluetoothGatt.GATT_SUCCESS && CCCD.equals(descriptor.getUuid())) {
+                    cccdAttempts = 0;
                     startHandshake();
-                } else {
+                } else if (status == 133 || status == 257) {
+                    // 133/257 这类是链路层错误，重试没意义，直接断
                     fail("启用车辆通知失败，status=" + status);
+                } else {
+                    retryEnableNotifications("通知描述符写入失败 status=" + status);
                 }
             }
         }

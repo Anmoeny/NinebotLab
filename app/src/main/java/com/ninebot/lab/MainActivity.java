@@ -3,16 +3,21 @@ package com.ninebot.lab;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -31,12 +36,16 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -52,6 +61,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -71,6 +81,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private static final String PREFS = "ninebot_lab_console";
     private static final String PREF_DISCLAIMER = "disclaimer_v1";
     private static final String PREF_RESCUE_SN = "rescue_serial_v1";
+    /** 上次连车时目标来自哪：root 读的本机记录 还是 蓝牙扫描。 */
     /** 已下载列表可见行数（不是加载上限，框内可滚动看全部）。 */
     private static final int DOWNLOADED_ROWS = 5;
     private static final int LIST_ROW_DP = 56;
@@ -81,6 +92,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** 扫描回调在 binder 线程跑，渲染在主线程读，用并发容器免得迭代时被改。 */
     private final Map<String, ScanHit> scanHits = new ConcurrentHashMap<>();
+    /** root 从本机九号数据库读出来的车辆：不随扫描清空，与扫描结果按 MAC 合并去重。 */
+    private final Map<String, ScanHit> rootHits = new java.util.LinkedHashMap<>();
+    private boolean rootReadInFlight;
     /** 一屏最多铺多少行设备：附近设备上百个时全铺出来会卡死主线程。 */
     private static final int MAX_DEVICE_ROWS = 40;
     /** 合并重绘窗口：BLE 回调一口气涌几十条也只重建一次列表。 */
@@ -160,9 +174,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private TextView disFileMetaView;
     private TextView tftFileNameView;
     private TextView tftFileMetaView;
+    private LabActionButton rootReadButton;
     private LabActionButton scanButton;
     private LabActionButton allDeviceButton;
-    private LabActionButton pairButton;
     private LabActionButton disconnectButton;
     private LabActionButton disPickButton;
     private LabActionButton disWriteButton;
@@ -175,9 +189,35 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private LinearLayout progressBlock;
 
     private ScrollView linkScroll;
+    private ScrollView flashScroll;
     private ScrollView rescueScroll;
-    private TextView tabLinkView;
+    private ScrollView dashboardScroll;
+    private TextView tabDashboardView;
+    private LinearLayout homeArea;
+    private LinearLayout tabHomeLinkView;
+    private Dialog linkWindow;
+    private PopupWindow devicePicker;
+    private TextView windowStatusView;
+    private LinearLayout dashSessionKeyRow;
+    private TextView dashSessionKeyView;
+    private String sessionKeyHex;
+    /** 只在本次运行里有效的密钥（root 读取 / 手填），配对成功过的才允许落盘。 */
+    private final Map<String, byte[]> sessionKeys = new ConcurrentHashMap<>();
+    private TextView tabFlashView;
     private TextView tabRescueView;
+    private TextView flashLinkView;
+
+    // 车况首页
+    private TextView dashModelView;
+    private TextView dashPercentView;
+    private TextView dashRangeView;
+    private TextView dashLinkView;
+    private View dashBarFill;
+    private View dashBarRest;
+    private LinearLayout.LayoutParams dashBarFillParams;
+    private LinearLayout.LayoutParams dashBarRestParams;
+    private volatile boolean dashboardBusy;
+    private boolean dashboardPolling;
     private TextView heroKeyHintView;
     private Switch heroKeySwitch;
     private EditText rescueSnInput;
@@ -197,6 +237,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean rescueFlashStarted;
     /** 救砖按键配对已经试了几次：救砖时没有屏可看，失败允许自动再来一次，不直接中止。 */
     private int rescuePairAttempts;
+    /** 已经往运行日志里记过「可直接开始救砖」的序列号，反复切页只记一次。 */
+    private String rescueKeyNotifiedSn;
     /** 当前这条 BLE 链路是哪一页建立的：救砖页与刷写页各管各的，互不通用。 */
     private boolean connectionIsRescue;
     private int currentPage = 0;
@@ -254,7 +296,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     status("请先在「连接与刷写」页连车上配对，再写入灯效固件");
                     return;
                 }
-                selectPage(0);
+                selectPage(1);
                 status("已生成 " + fileName + " · 准备写入 DIS");
                 startDisOta(firmware, fileName);
             });
@@ -329,11 +371,19 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         root.addView(createPageSwitcher());
 
         FrameLayout host = new FrameLayout(this);
+        dashboardScroll = buildDashboardPage();
         linkScroll = buildLinkPage();
+        flashScroll = buildFlashPage();
         rescueScroll = buildRescuePage();
         lightingStudio = new LightingStudioPage(this, studioHost);
         lightingScroll = (ScrollView) lightingStudio.view();
-        host.addView(linkScroll, new FrameLayout.LayoutParams(-1, -1));
+        // 首页 = 标签行 + 车况卡片；「连接车辆」是独立窗口，linkScroll 由窗口持有
+        homeArea = AppUi.column(this);
+        homeArea.addView(buildHomeTabBar(), new LinearLayout.LayoutParams(-1, -2));
+        homeArea.addView(dashboardScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        host.addView(homeArea, new FrameLayout.LayoutParams(-1, -1));
+        host.addView(flashScroll, new FrameLayout.LayoutParams(-1, -1));
         host.addView(rescueScroll, new FrameLayout.LayoutParams(-1, -1));
         host.addView(lightingScroll, new FrameLayout.LayoutParams(-1, -1));
         root.addView(host, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -348,17 +398,20 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         bar.setPadding(0, 0, 0, dp(12));
 
         LinearLayout track = AppUi.row(this);
-        track.setPadding(dp(4), dp(4), dp(4), dp(4));
+        track.setPadding(dp(3), dp(4), dp(3), dp(4));
         track.setBackground(AppUi.shape(this, AppUi.SURFACE, AppUi.BORDER, 14));
 
-        tabLinkView = pageTab("连接与刷写");
-        tabLinkView.setOnClickListener(view -> selectPage(0));
+        tabDashboardView = pageTab("首页");
+        tabDashboardView.setOnClickListener(view -> selectPage(0));
+        tabFlashView = pageTab("刷写固件");
+        tabFlashView.setOnClickListener(view -> selectPage(1));
         tabRescueView = pageTab("救砖模式");
-        tabRescueView.setOnClickListener(view -> selectPage(1));
+        tabRescueView.setOnClickListener(view -> selectPage(2));
         tabLightingView = pageTab("氛围灯工坊");
-        tabLightingView.setOnClickListener(view -> selectPage(2));
+        tabLightingView.setOnClickListener(view -> selectPage(3));
 
-        track.addView(tabLinkView, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        track.addView(tabDashboardView, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        track.addView(tabFlashView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         track.addView(tabRescueView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         track.addView(tabLightingView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         bar.addView(track, new LinearLayout.LayoutParams(-1, -2));
@@ -366,7 +419,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     }
 
     private TextView pageTab(String text) {
-        TextView tab = AppUi.text(this, text, 12.5f, AppUi.MUTED);
+        TextView tab = AppUi.text(this, text, 11f, AppUi.MUTED);
         tab.setTypeface(AppUi.MEDIUM);
         tab.setGravity(Gravity.CENTER);
         tab.setClickable(true);
@@ -377,16 +430,23 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void selectPage(int index) {
         currentPage = index;
-        boolean link = index == 0;
-        boolean rescue = index == 1;
-        boolean lighting = index == 2;
-        if (linkScroll != null) linkScroll.setVisibility(link ? View.VISIBLE : View.GONE);
+        boolean dashboard = index == 0;
+        boolean flash = index == 1;
+        boolean rescue = index == 2;
+        boolean lighting = index == 3;
+        applyHomeVisibility();
+        if (flashScroll != null) flashScroll.setVisibility(flash ? View.VISIBLE : View.GONE);
         if (rescueScroll != null) rescueScroll.setVisibility(rescue ? View.VISIBLE : View.GONE);
         if (lightingScroll != null) lightingScroll.setVisibility(lighting ? View.VISIBLE : View.GONE);
-        styleTab(tabLinkView, link);
+        styleTab(tabDashboardView, dashboard);
+        styleTab(tabFlashView, flash);
         styleTab(tabRescueView, rescue);
         styleTab(tabLightingView, lighting);
+        if (flash) {
+            renderDownloaded();
+        }
         if (rescue) {
+            refreshRescueKeyState();
             updateRescueFileCard();
             renderDownloadedInto(rescueDownloadedHost, true);
             renderRescueHint();
@@ -397,11 +457,120 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             else lightingStudio.onHidden();
         }
         updateConnectionUi(client.isAuthenticated());
+        if (rescue) announceRescueKeyState();
     }
 
     /** 这条链路是不是属于当前这一页。 */
     private boolean connectionVisibleHere() {
-        return connectedAddress != null && currentPage != 2 && connectionIsRescue == (currentPage == 1);
+        return connectedAddress != null && currentPage != 3 && connectionIsRescue == (currentPage == 2);
+    }
+
+    /** 首页卡片上方的入口标签：常态就是高亮文字 + 下划线，点一下弹连接窗口。 */
+    private LinearLayout buildHomeTabBar() {
+        LinearLayout bar = AppUi.row(this);
+        bar.setPadding(dp(2), 0, dp(2), dp(12));
+        tabHomeLinkView = homeTab("连接车辆", this::openLinkWindow);
+        styleHomeTab(tabHomeLinkView, true);
+        bar.addView(tabHomeLinkView, new LinearLayout.LayoutParams(-2, -2));
+        return bar;
+    }
+
+    /** 标签本体：一行文字 + 一条 2dp 下划线，下划线由 styleHomeTab 控制亮灭。 */
+    private LinearLayout homeTab(String text, Runnable action) {
+        LinearLayout tab = AppUi.column(this);
+        tab.setClickable(true);
+        tab.setFocusable(true);
+        AppMotion.pressFeedback(tab);
+        TextView label = AppUi.text(this, text, 13.5f, AppUi.MUTED);
+        label.setTypeface(AppUi.MEDIUM);
+        tab.addView(label);
+        View underline = new View(this);
+        LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(-1, dp(2));
+        lineParams.setMargins(0, dp(6), 0, 0);
+        tab.addView(underline, lineParams);
+        tab.setOnClickListener(view -> action.run());
+        return tab;
+    }
+
+    private void styleHomeTab(LinearLayout tab, boolean selected) {
+        if (tab == null || tab.getChildCount() < 2) return;
+        View label = tab.getChildAt(0);
+        if (label instanceof TextView) {
+            ((TextView) label).setTextColor(selected ? AppUi.ACCENT : AppUi.MUTED);
+        }
+        tab.getChildAt(1).setBackground(AppUi.shape(this,
+                selected ? AppUi.ACCENT : 0x00000000, 0, 1));
+    }
+
+    /** 首页只负责车况卡片；电量轮询也只在首页跑。 */
+    private void applyHomeVisibility() {
+        boolean home = currentPage == 0;
+        if (homeArea != null) homeArea.setVisibility(home ? View.VISIBLE : View.GONE);
+        if (home) {
+            startDashboardPolling();
+            refreshDashboardTelemetry();
+        } else {
+            stopDashboardPolling();
+        }
+    }
+
+    // ------------------------------------------------------------ 连接车辆窗口
+
+    /** 连接车辆：独立窗口承载原来那一整页（扫描 / root 读取 / 配对 / 断开）。 */
+    private void openLinkWindow() {
+        if (linkScroll == null) return;
+        if (linkWindow != null && linkWindow.isShowing()) return;
+        ViewGroup owner = (ViewGroup) linkScroll.getParent();
+        if (owner != null) owner.removeView(linkScroll);
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout container = AppUi.column(this);
+        container.setBackground(AppUi.shape(this, AppUi.BG, 0, 0));
+        container.setPadding(dp(20), dp(14), dp(20), dp(10));
+        container.addView(buildLinkWindowHeader(dialog), new LinearLayout.LayoutParams(-1, -2));
+        container.addView(linkScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        dialog.setContentView(container);
+
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(AppUi.BG));
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+        }
+        dialog.setOnDismissListener(d -> {
+            ViewGroup parent = (ViewGroup) linkScroll.getParent();
+            if (parent != null) parent.removeView(linkScroll);
+            linkWindow = null;
+            refreshHeroKeyHint();
+        });
+        linkWindow = dialog;
+        dialog.show();
+    }
+
+    private View buildLinkWindowHeader(Dialog dialog) {
+        LinearLayout row = AppUi.row(this);
+        row.setPadding(0, 0, 0, dp(10));
+        LinearLayout titles = AppUi.column(this);
+        TextView title = AppUi.text(this, "连接车辆", 18, AppUi.TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        titles.addView(title);
+        // 这条小字兼做窗口内的状态行：窗口全屏会遮住主页状态栏，提示直接写在这里
+        windowStatusView = AppUi.mono(this, "扫描 / root 读取 / 配对 / 断开都在这", 10, AppUi.DIM);
+        windowStatusView.setPadding(0, dp(3), 0, 0);
+        windowStatusView.setSingleLine(true);
+        windowStatusView.setEllipsize(TextUtils.TruncateAt.END);
+        titles.addView(windowStatusView);
+        row.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView close = AppUi.chip(this, "关闭", AppUi.MUTED, 0xFF161A20);
+        close.setClickable(true);
+        close.setFocusable(true);
+        AppMotion.pressFeedback(close);
+        close.setOnClickListener(view -> dialog.dismiss());
+        row.addView(close);
+        return row;
     }
 
     private void styleTab(TextView tab, boolean selected) {
@@ -421,11 +590,351 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         body.addView(createActionCluster());
         body.addView(AppUi.space(this, 20));
         body.addView(createDeviceSection());
-        body.addView(AppUi.space(this, 20));
+        body.addView(AppUi.space(this, 14));
+
+        TextView jump = AppUi.mono(this, "固件选择与写入已独立到「刷写固件」页 ›", 10.5f, AppUi.DIM);
+        jump.setPadding(dp(4), dp(6), dp(4), dp(10));
+        jump.setClickable(true);
+        jump.setOnClickListener(view -> openLinkWindow());
+        body.addView(jump);
+
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private ScrollView buildFlashPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        LinearLayout body = AppUi.column(this);
+        body.setPadding(0, dp(2), 0, dp(20));
+        body.addView(createFlashLinkBar());
+        body.addView(AppUi.space(this, 16));
         body.addView(createFirmwareSection());
         scroll.addView(body);
         return scroll;
     }
+
+    /** 刷写页顶部只读状态条：连接动作仍在首页，这里只回显链路状态。 */
+    private View createFlashLinkBar() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setClickable(true);
+        card.setFocusable(true);
+        AppMotion.pressFeedback(card);
+        card.setOnClickListener(view -> openLinkWindow());
+
+        LinearLayout row = AppUi.row(this);
+        LinearLayout column = AppUi.column(this);
+        column.addView(AppUi.label(this, "刷写通道"), new LinearLayout.LayoutParams(-2, -2));
+        flashLinkView = AppUi.mono(this, "未连接 · 先去「连接车辆」页连车", 10.5f, AppUi.DIM);
+        flashLinkView.setPadding(0, dp(4), 0, 0);
+        flashLinkView.setMaxLines(1);
+        flashLinkView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        column.addView(flashLinkView);
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1f));
+        row.addView(AppUi.chip(this, "去连接", AppUi.INFO, 0x1F6FD3FF));
+        card.addView(row);
+        return card;
+    }
+
+    // ---------------------------------------------------------------- 车况首页
+
+    private static final long DASHBOARD_REFRESH_MS = 5000L;
+
+    private final Runnable dashboardTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!dashboardPolling) return;
+            refreshDashboardTelemetry();
+            handler.postDelayed(this, DASHBOARD_REFRESH_MS);
+        }
+    };
+
+    private ScrollView buildDashboardPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        LinearLayout body = AppUi.column(this);
+        body.setPadding(0, dp(2), 0, dp(20));
+
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(20), dp(18), dp(20), dp(24));
+
+        LinearLayout titleRow = AppUi.row(this);
+        titleRow.setClickable(true);
+        titleRow.setFocusable(true);
+        AppMotion.pressFeedback(titleRow);
+        titleRow.setOnClickListener(this::showDevicePicker);
+        dashModelView = AppUi.text(this, "选择设备", 21, AppUi.TEXT);
+        dashModelView.setTypeface(Typeface.DEFAULT_BOLD);
+        dashModelView.setSingleLine(true);
+        dashModelView.setEllipsize(TextUtils.TruncateAt.END);
+        titleRow.addView(dashModelView, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView caret = AppUi.text(this, "▾", 15, AppUi.MUTED);
+        caret.setPadding(dp(10), 0, 0, 0);
+        titleRow.addView(caret);
+        card.addView(titleRow);
+
+        card.addView(AppUi.space(this, 6));
+
+        dashLinkView = AppUi.mono(this, "未连接 · 点上方车型选择本机设备", 10.5f, AppUi.DIM);
+        dashLinkView.setSingleLine(true);
+        dashLinkView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        card.addView(dashLinkView);
+
+        card.addView(AppUi.space(this, 26));
+
+        LinearLayout percentRow = AppUi.row(this);
+        percentRow.setGravity(Gravity.BOTTOM);
+        dashPercentView = AppUi.text(this, "--", 52, AppUi.TEXT);
+        dashPercentView.setTypeface(Typeface.DEFAULT_BOLD);
+        percentRow.addView(dashPercentView);
+        TextView percentUnit = AppUi.text(this, "%", 20, AppUi.MUTED);
+        percentUnit.setPadding(dp(3), 0, 0, dp(9));
+        percentRow.addView(percentUnit);
+        card.addView(percentRow);
+
+        card.addView(AppUi.space(this, 12));
+
+        LinearLayout bar = AppUi.row(this);
+        bar.setBackground(AppUi.shape(this, 0xFF232A34, 0, 6));
+        dashBarFill = new View(this);
+        dashBarFill.setBackground(AppUi.shape(this, AppUi.INFO, 0, 6));
+        dashBarFillParams = new LinearLayout.LayoutParams(0, -1, 0f);
+        bar.addView(dashBarFill, dashBarFillParams);
+        dashBarRest = new View(this);
+        dashBarRestParams = new LinearLayout.LayoutParams(0, -1, 100f);
+        bar.addView(dashBarRest, dashBarRestParams);
+        card.addView(bar, new LinearLayout.LayoutParams(-1, dp(9)));
+
+        card.addView(AppUi.space(this, 14));
+
+        dashRangeView = AppUi.text(this, "续航 -- km", 17, AppUi.MUTED);
+        dashRangeView.setTypeface(AppUi.MEDIUM);
+        card.addView(dashRangeView);
+
+        // 配对成功后才出现：会话密钥 + 复制
+        dashSessionKeyRow = AppUi.column(this);
+        dashSessionKeyRow.addView(AppUi.space(this, 16));
+        dashSessionKeyRow.addView(AppUi.divider(this));
+        dashSessionKeyRow.addView(AppUi.space(this, 12));
+        dashSessionKeyRow.addView(createSessionKeyRow());
+        card.addView(dashSessionKeyRow);
+
+        body.addView(card);
+        body.addView(AppUi.space(this, 12));
+
+        TextView hint = AppUi.mono(this, "电量与续航由车辆 BLE 实时回报 · 每 5 秒刷新一次", 10, AppUi.DIM);
+        hint.setPadding(dp(4), 0, dp(4), 0);
+        body.addView(hint);
+
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private void startDashboardPolling() {
+        if (dashboardPolling) return;
+        dashboardPolling = true;
+        handler.removeCallbacks(dashboardTick);
+        handler.postDelayed(dashboardTick, DASHBOARD_REFRESH_MS);
+    }
+
+    private void stopDashboardPolling() {
+        dashboardPolling = false;
+        handler.removeCallbacks(dashboardTick);
+    }
+
+    private void refreshDashboardTelemetry() {
+        if (dashboardBusy) return;
+        if (client == null || !client.isAuthenticated() || otaInProgress) {
+            updateDashboardTelemetry(null, null);
+            return;
+        }
+        dashboardBusy = true;
+        client.debugExchange(registerReadFrame(0xB5, 1), true)
+                .thenCompose(percentReply -> client.debugExchange(registerReadFrame(0xAF, 2), true)
+                        .handle((rangeReply, rangeError) -> {
+                            runOnUiThread(() -> updateDashboardTelemetry(
+                                    parseBatteryPercent(percentReply), parseRangeKm(rangeReply)));
+                            return this;
+                        }))
+                .exceptionally(error -> {
+                    runOnUiThread(() -> updateDashboardTelemetry(null, null));
+                    return null;
+                })
+                .whenComplete((value, error) -> dashboardBusy = false);
+    }
+
+    private static byte[] registerReadFrame(int register, int length) {
+        byte[] frame = VehicleBleClient.debugFrame(0x01, 0x01, register, new byte[]{(byte) length});
+        return BleFrameCodec.appendChecksum(frame);
+    }
+
+    private static Integer parseBatteryPercent(byte[] reply) {
+        byte[] data = replyPayload(reply, 0xB5);
+        if (data == null || data.length < 1) return null;
+        int value = data[0] & 0xFF;
+        return value <= 100 ? value : null;
+    }
+
+    private static Double parseRangeKm(byte[] reply) {
+        byte[] data = replyPayload(reply, 0xAF);
+        if (data == null || data.length < 2) return null;
+        int raw = (data[0] & 0xFF) | ((data[1] & 0xFF) << 8);
+        if (raw == 0 || raw >= 0xFFFF) return null;
+        return raw / 10.0d;
+    }
+
+    private static byte[] replyPayload(byte[] reply, int register) {
+        if (reply == null || reply.length < 8) return null;
+        if ((reply[0] & 0xFF) != 0x5A || (reply[1] & 0xFF) != 0xA5) return null;
+        if ((reply[6] & 0xFF) != register) return null;
+        // LEN 覆盖 BT_ID..CRC，尾部两字节是校验位；这里按上界截取，前几个字节就是寄存器数据
+        int length = reply[2] & 0xFF;
+        if (length < 1) return null;
+        int start = 7;
+        int end = Math.min(reply.length, start + length);
+        if (end <= start) return null;
+        return Arrays.copyOfRange(reply, start, end);
+    }
+
+    private void updateDashboardTelemetry(Integer percent, Double range) {
+        if (dashPercentView != null) {
+            dashPercentView.setText(percent == null ? "--" : String.valueOf(percent));
+            dashPercentView.setTextColor(percent == null ? AppUi.DIM : AppUi.TEXT);
+        }
+        int weight = percent == null ? 0 : Math.max(0, Math.min(100, percent));
+        if (dashBarFill != null && dashBarFillParams != null) {
+            dashBarFillParams.weight = weight;
+            dashBarFill.setLayoutParams(dashBarFillParams);
+        }
+        if (dashBarRest != null && dashBarRestParams != null) {
+            dashBarRestParams.weight = 100 - weight;
+            dashBarRest.setLayoutParams(dashBarRestParams);
+        }
+        if (dashRangeView != null) {
+            dashRangeView.setText(range == null
+                    ? "续航 -- km" : String.format(Locale.US, "续航 %.1f km", range));
+            dashRangeView.setTextColor(range == null ? AppUi.MUTED : AppUi.TEXT);
+        }
+    }
+
+    private void updateDashboardHeader() {
+        if (dashModelView == null) return;
+        boolean linked = connectedAddress != null && !connectionIsRescue;
+        if (!linked) {
+            dashModelView.setText("选择设备");
+            dashLinkView.setText("未连接 · 点上方车型选择本机设备");
+            dashLinkView.setTextColor(AppUi.DIM);
+            return;
+        }
+        String source = modelSource();
+        String model = VehicleModelCatalog.displayName(source);
+        dashModelView.setText(model != null ? model : (source == null ? "九号仪表" : source));
+        String serial;
+        try {
+            serial = client.maskedSerial();
+        } catch (Exception error) {
+            serial = "—";
+        }
+        String serialText = TextUtils.isEmpty(serial) ? "—" : serial;
+        String addressText = maskAddress(connectedAddress);
+        if (client.isAuthenticated()) {
+            dashLinkView.setText("已连接 · SN " + serialText + " · " + addressText);
+            dashLinkView.setTextColor(AppUi.ACCENT);
+        } else if (pairingInProgress) {
+            dashLinkView.setText("认证中 · 请在 60 秒内按下车辆按键 · " + addressText);
+            dashLinkView.setTextColor(AppUi.WARN);
+        } else {
+            dashLinkView.setText("连接中 · SN " + serialText + " · " + addressText);
+            dashLinkView.setTextColor(AppUi.MUTED);
+        }
+    }
+
+    private void showDevicePicker(View anchor) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        LinkedHashMap<String, ScanHit> candidates = new LinkedHashMap<>();
+        if (adapter != null) {
+            for (PairedDeviceStore.Entry entry : PairedDeviceStore.entries(this)) {
+                if (entry.address.isEmpty()) continue;
+                try {
+                    BluetoothDevice device = adapter.getRemoteDevice(entry.address);
+                    String label = entry.serial.isEmpty() ? entry.advertisedName : entry.serial;
+                    candidates.put(entry.address, new ScanHit(device, label, 0, false));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        for (java.util.Map.Entry<String, ScanHit> entry : rootHits.entrySet()) {
+            candidates.put(entry.getKey(), entry.getValue());
+        }
+        if (candidates.isEmpty()) {
+            status("本机还没有保存的设备 · 先在「连接车辆」扫描连接一次，或用 root 读取");
+            return;
+        }
+
+        LinearLayout list = AppUi.column(this);
+        list.setPadding(dp(6), dp(6), dp(6), dp(6));
+        final PopupWindow[] holder = new PopupWindow[1];
+        for (final ScanHit hit : candidates.values()) {
+            LinearLayout row = AppUi.column(this);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(AppUi.shape(this, 0x0AFFFFFF, 0, 10));
+            row.setClickable(true);
+            row.setFocusable(true);
+            AppMotion.pressFeedback(row);
+
+            String label = hit.advertisedName;
+            String model = VehicleModelCatalog.displayName(label);
+            TextView name = AppUi.text(this, model != null ? model
+                    : (TextUtils.isEmpty(label) ? "未命名设备" : label), 13, AppUi.TEXT);
+            name.setTypeface(AppUi.MEDIUM);
+            name.setSingleLine(true);
+            row.addView(name);
+            TextView meta = AppUi.mono(this, hit.device.getAddress()
+                    + (hit.fromRootDb ? " · 本机记录" : ""), 9.5f, AppUi.DIM);
+            meta.setPadding(0, dp(3), 0, 0);
+            row.addView(meta);
+
+            row.setOnClickListener(view -> {
+                if (holder[0] != null) holder[0].dismiss();
+                connectFromLocal(hit);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.setMargins(0, 0, 0, dp(4));
+            list.addView(row, params);
+        }
+
+        // 本机最多存 40 台，弹窗高度按行数估算后压在 320dp 以内，内部可滚
+        ScrollView picker = new ScrollView(this);
+        picker.setVerticalScrollBarEnabled(false);
+        picker.addView(list);
+        int pickerHeight = Math.min(dp(12) + candidates.size() * dp(58), dp(320));
+        PopupWindow popup = new PopupWindow(picker, dp(250), pickerHeight, true);
+        devicePicker = popup;
+        popup.setBackgroundDrawable(AppUi.shape(this, AppUi.SURFACE_ALT, AppUi.BORDER, 14));
+        popup.setOutsideTouchable(true);
+        popup.setFocusable(true);
+        holder[0] = popup;
+        popup.showAsDropDown(anchor, 0, dp(8));
+    }
+
+    /**
+     * 下拉框选车：直接连并按既有的自动流程配对（本机密钥优先，失败回落按键），
+     * 不弹连接窗口，状态回显在首页卡片上，全程后台跑。
+     */
+    private void connectFromLocal(ScanHit hit) {
+        if (hit == null) return;
+        if (otaInProgress) {
+            status("写入进行中，请稍候。");
+            return;
+        }
+        connectTo(hit, false);
+        status("后台连接中 · 配对结果会显示在卡片上");
+        if (currentPage != 0) selectPage(0);
+    }
+
 
     private ScrollView buildRescuePage() {
         ScrollView scroll = new ScrollView(this);
@@ -480,29 +989,30 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     /** 救砖使用教程：按实机操作顺序写的一版说明。 */
     private void showRescueTutorial() {
         String message =
-                "先看这一条：\n"
-                + "这台车的密钥本机已经有了（首页「当前车辆」卡上开着密钥复用），"
-                + "或者你在「手动密钥」卡里填过，那就只要填 SN、选固件、点「开始救砖」，"
-                + "然后给车辆开机 —— 不用按配对键。\n"
+                "关键一条：救砖不需要车辆正常开机，也不需要仪表停在哪一屏。\n"
+                + "整车通电就行 —— 仪表黑屏、关机状态一样能刷。\n"
+                + "这种黑屏情况下仪表没屏可按键，所以只能靠密钥认证：\n"
+                + "本机存过这把密钥（或你在「手动密钥」卡里填过）就能一路自动走完。\n"
                 + "\n"
-                + "【有密钥 · 免按键】\n"
+                + "【有密钥 · 全程免按键（含关机 / 黑屏）】\n"
                 + "1  在「救砖模式」里填设备序列号（14 位，见仪表背面或车架铭牌）\n"
-                + "2  点「选择文件」，选与你车型匹配的 TFT 固件（.bin）\n"
-                + "3  直接点「开始救砖」\n"
-                + "4  车辆开机 —— App 用本机密钥自动认证，认证过了马上开写\n"
+                + "2  点「选择文件」，选与你车型匹配的固件（.bin）\n"
+                + "3  整车通电（仪表黑屏也可以），手机贴近仪表\n"
+                + "4  直接点「开始救砖」—— App 自动连车、用本机密钥认证，认证过就开写\n"
                 + "\n"
-                + "【没密钥 · 按键配对】\n"
-                + "手上有密钥的话，先跳过这一段：把它粘进「手动密钥」卡、点「存到本机密钥」，就能走上面的免按键。\n"
+                + "【没密钥 · 只能按键配对】\n"
+                + "手上有密钥的话先别走这段：粘进「手动密钥」卡、点「存到本机密钥」，就能走上面的免按键。\n"
                 + "1  填设备序列号\n"
-                + "2  选对应车型的 TFT 固件\n"
+                + "2  选对应车型的固件\n"
                 + "3  让仪表停在密码界面，别退出这一屏\n"
                 + "4  就在这个密码界面，把手机蓝牙打开\n"
                 + "5  回到 App，点「开始救砖」\n"
-                + "6  车辆开机的同时，快速连按仪表上的绿色配对键（窗口只有 60 秒）\n"
+                + "6  车辆通电的同时，快速连按仪表上的绿色配对键（窗口只有 60 秒）\n"
                 + "\n"
                 + "要点：\n"
+                + "· 仪表黑屏时按不了键，这条路走不通 —— 先填密钥，别在这里空等 60 秒\n"
                 + "· 免按键失败会自动退回按键配对，只是多等一次超时，流程不会卡住\n"
-                + "· 全程保持车辆通电、手机贴近仪表，写入时不要切后台或锁屏\n"
+                + "· 全程保持整车通电、手机贴近仪表，写入时不要切后台或锁屏\n"
                 + "· 写入完成后仪表会自动重启；TFT 可中途停止，DIS 只能等它跑完\n"
                 + "· 配件与固件必须对得上，写错会让仪表起不来";
         new AppDialog.Builder(this)
@@ -633,25 +1143,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         rescueKeyStateView = AppUi.mono(this, "", 10, AppUi.DIM);
         rescueKeyStateView.setPadding(0, dp(10), 0, 0);
         rescueKeyStateView.setLineSpacing(dp(3), 1f);
-        rescueKeyStateView.setMaxLines(2);
+        rescueKeyStateView.setMaxLines(3);
         card.addView(rescueKeyStateView);
 
-        if (rescueSnInput != null) {
-            rescueSnInput.addTextChangedListener(new android.text.TextWatcher() {
-                @Override
-                public void beforeTextChanged(CharSequence s, int a, int b, int c) {
-                }
+        TextView offNote = AppUi.text(this,
+                "关机 / 黑屏也能救砖：整车通电、手机贴近仪表，连上后用本机密钥认证，通过即开写。"
+                        + "仪表没屏就按不了键，这种情形必须先有密钥。",
+                11f, AppUi.DIM);
+        offNote.setLineSpacing(dp(3), 1f);
+        offNote.setPadding(0, dp(10), 0, 0);
+        card.addView(offNote);
 
-                @Override
-                public void onTextChanged(CharSequence s, int a, int b, int c) {
-                }
-
-                @Override
-                public void afterTextChanged(android.text.Editable s) {
-                    refreshRescueKeyState();
-                }
-            });
-        }
+        // 密钥检测只在切到救砖页时做一次，边输入不查也不弹提示
         refreshRescueKeyState();
         return card;
     }
@@ -664,18 +1167,46 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (rescueKeyStateView == null) return;
         String sn = rescueSerial();
         if (!sn.matches("[A-Z0-9]{12,16}")) {
+            rescueKeyNotifiedSn = null;
             rescueKeyStateView.setTextColor(AppUi.DIM);
             rescueKeyStateView.setText("先填上面的序列号，这里会显示本机有没有这台车的密钥");
             return;
         }
-        byte[] key = PairKeyStore.load(this, sn, null);
+        byte[] key = lookupSessionKey(sn, null);
         if (key == null) {
+            rescueKeyNotifiedSn = null;
             rescueKeyStateView.setTextColor(AppUi.DIM);
-            rescueKeyStateView.setText("sn " + sn + " · 本机无密钥，留空就走按键配对");
-        } else {
-            rescueKeyStateView.setTextColor(AppUi.ACCENT);
-            rescueKeyStateView.setText("sn " + sn + " · 本机密钥 " + PairKeyStore.fingerprint(key)
-                    + " · 可直接开始救砖，车辆开机即可");
+            rescueKeyStateView.setText("sn " + sn + " · 本机暂无该车密钥"
+                    + "\n通电后点开始救砖走按键配对；关机 / 黑屏没屏可按，请先填密钥");
+            return;
+        }
+        boolean persisted = PairKeyStore.load(this, sn, null) != null;
+        String fp = PairKeyStore.fingerprint(key);
+        rescueKeyStateView.setTextColor(AppUi.ACCENT);
+        rescueKeyStateView.setText("sn " + sn + " · " + (persisted ? "本机密钥 " : "本次运行密钥 ") + fp
+                + "\n✔ 已有密钥 · 可以直接开始救砖，认证通过就开写，不用按键");
+    }
+
+    /**
+     * 切到救砖页时才做这件事：查一次本机有没有这台车的密钥，
+     * 结论直接写到页面下方的状态栏，不用弹系统提示。
+     */
+    private void announceRescueKeyState() {
+        String sn = rescueSerial();
+        if (!sn.matches("[A-Z0-9]{12,16}")) {
+            status("救砖 · 先填设备序列号，填完切到本页会查本机有没有这台车的密钥");
+            return;
+        }
+        byte[] key = lookupSessionKey(sn, null);
+        if (key == null) {
+            status("救砖 · sn " + sn + " 本机暂无密钥 · 点开始救砖走按键配对，60 秒内按车上按键");
+            return;
+        }
+        String fp = PairKeyStore.fingerprint(key);
+        status("救砖 · sn " + sn + " 已有本机密钥 " + fp + " · 可以直接开始救砖，不用按键");
+        if (!sn.equals(rescueKeyNotifiedSn)) {
+            rescueKeyNotifiedSn = sn;
+            RunLog.add(this, "[RESCUE] 进入救砖页检测到本机密钥 sn=" + sn + " fp=" + fp + " · 可直接开始救砖");
         }
     }
 
@@ -694,12 +1225,13 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         if (rescueKeyInput == null) return;
         byte[] key = parseManualKey(rescueKeyInput.getText().toString());
         if (key == null || !PairKeyStore.isUsable(key)) return;
-        byte[] existing = PairKeyStore.load(this, sn, null);
+        byte[] existing = lookupSessionKey(sn, null);
         if (existing != null && Arrays.equals(existing, key)) return;
-        // 不动「密钥复用」总开关：救砖用本机密钥不看这个开关，
-        // 手填密钥只服务于这台车的救砖，不该顺带改掉用户在高级设置里的选择
+        // 救砖页的手填密钥属于用户明确录入，照旧落盘，下次救砖不用再填
+        rememberSessionKey(sn, null, key);
         PairKeyStore.save(this, sn, null, key);
-        RunLog.add(this, "[RESCUE] 采用手填密钥 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
+        RunLog.add(this, "[RESCUE] 采用手填密钥 sn=" + sn
+                + " fp=" + PairKeyStore.fingerprint(key));
         refreshRescueKeyState();
     }
 
@@ -719,9 +1251,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             toast("这把密钥是全零 / 全 FF，不是有效密码");
             return;
         }
-        // 不改「密钥复用」总开关：救砖认本机密钥不看它，刷写页的复用与否仍按你的设置来
+        rememberSessionKey(sn, null, key);
         PairKeyStore.save(this, sn, null, key);
-        RunLog.add(this, "[RESCUE] 手动密钥已保存 sn=" + sn + " fp=" + PairKeyStore.fingerprint(key));
+        RunLog.add(this, "[RESCUE] 手动密钥已保存 sn=" + sn
+                + " fp=" + PairKeyStore.fingerprint(key));
         toast("已保存 · " + sn + " 下次连上直接免按键");
         refreshRescueKeyState();
     }
@@ -730,6 +1263,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         String sn = rescueSerial();
         if (rescueKeyInput != null) rescueKeyInput.setText("");
         if (sn.matches("[A-Z0-9]{12,16}")) {
+            String id = memoryKeyId(sn, null);
+            if (id != null) sessionKeys.remove(id);
             PairKeyStore.remove(this, sn, null);
             RunLog.add(this, "[RESCUE] 已清除手动密钥 sn=" + sn);
             toast("已清除 " + sn + " 的本机密钥");
@@ -940,6 +1475,98 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return card;
     }
 
+    /** 首页车况卡片里的会话密钥行：32 位 hex（分 4 组显示），右侧一键复制纯 hex。 */
+    private View createSessionKeyRow() {
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout texts = AppUi.column(this);
+        TextView title = AppUi.text(this, "会话密钥 · 16 字节", 12.5f, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        texts.addView(title);
+        dashSessionKeyView = AppUi.mono(this, "—", 10.5f, AppUi.DIM);
+        dashSessionKeyView.setPadding(0, dp(4), 0, 0);
+        texts.addView(dashSessionKeyView);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView copy = AppUi.chip(this, "复制", AppUi.INFO, 0x1F6FD3FF);
+        copy.setClickable(true);
+        copy.setFocusable(true);
+        AppMotion.pressFeedback(copy);
+        copy.setOnClickListener(view -> copySessionKey());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.leftMargin = dp(10);
+        row.addView(copy, params);
+
+        refreshSessionKeyRow();
+        return row;
+    }
+
+    /** 当前能拿到的会话密钥：本次配对刚谈出来的优先，其次本机密钥库里这台车的。 */
+    private String currentSessionKeyHex() {
+        if (sessionKeyHex != null && sessionKeyHex.length() == 32) return sessionKeyHex;
+        byte[] saved = lookupSessionKey(keySerial(), connectedAddress);
+        if (saved == null) return null;
+        return hexOf(saved);
+    }
+
+    /** 首页会话密钥行只在配对成功（已认证）后出现，其余时刻整块隐藏。 */
+    private void refreshSessionKeyRow() {
+        boolean authenticated = client != null && client.isAuthenticated();
+        if (dashSessionKeyRow != null) {
+            dashSessionKeyRow.setVisibility(authenticated ? View.VISIBLE : View.GONE);
+        }
+        if (dashSessionKeyView == null) return;
+        if (!authenticated) {
+            dashSessionKeyView.setText("--");
+            dashSessionKeyView.setTextColor(AppUi.DIM);
+            return;
+        }
+        String hex = currentSessionKeyHex();
+        if (hex == null) {
+            dashSessionKeyView.setText("--");
+            dashSessionKeyView.setTextColor(AppUi.DIM);
+            return;
+        }
+        dashSessionKeyView.setText(groupHex(hex));
+        dashSessionKeyView.setTextColor(AppUi.TEXT);
+    }
+
+    private void copySessionKey() {
+        String hex = currentSessionKeyHex();
+        if (hex == null) {
+            status("当前没有可复制的会话密钥：先连车完成一次配对");
+            return;
+        }
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            status("系统剪贴板不可用");
+            return;
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("ninebot session key", hex));
+        status("会话密钥已复制 · " + hex);
+        log("[KEY] copied session key " + hex.substring(0, Math.min(8, hex.length())) + "…");
+    }
+
+    private static String hexOf(byte[] bytes) {
+        if (bytes == null) return null;
+        StringBuilder builder = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) builder.append(String.format(Locale.US, "%02X", value));
+        return builder.toString();
+    }
+
+    /** 每 8 个字符空一格，只影响显示，复制出去的仍是连续 hex。 */
+    private static String groupHex(String hex) {
+        if (hex == null) return "";
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < hex.length(); i += 8) {
+            if (i > 0) builder.append(' ');
+            builder.append(hex, i, Math.min(hex.length(), i + 8));
+        }
+        return builder.toString();
+    }
+
     /** 首页的密钥复用开关：开关状态与高级设置里那张卡共用同一份偏好。 */
     private View createKeyReuseRow() {
         LinearLayout row = AppUi.row(this);
@@ -1013,13 +1640,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             int stored = PairKeyStore.count(this);
             builder.append("开启 · 本机已存 ").append(stored).append(" 台车的密钥");
         } else {
-            byte[] key = PairKeyStore.load(this, serial, connectedAddress);
+            byte[] key = lookupSessionKey(serial, connectedAddress);
             builder.append("开启 · ").append(key == null
                     ? "本机无此车密钥，连接后按键配对一次即可记录"
                     : "本机密钥 " + PairKeyStore.fingerprint(key) + " · 可直接免按键");
         }
         heroKeyHintView.setText(builder.toString());
         heroKeyHintView.setTextColor(reuse ? AppUi.DIM : AppUi.WARN);
+        refreshSessionKeyRow();
     }
 
     private interface ValueSink { void accept(TextView view); }
@@ -1047,6 +1675,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private View createActionCluster() {
         LinearLayout cluster = AppUi.column(this);
 
+        rootReadButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_mark, true);
+        rootReadButton.setText("使用 root 读取本机车辆\n读九号出行已配对记录 · 连上免按键");
+        rootReadButton.setOnClickListener(view -> startRootRead());
+        noChevron(rootReadButton);
+        cluster.addView(rootReadButton, new LinearLayout.LayoutParams(-1, -2));
+
+        cluster.addView(AppUi.space(this, 8));
+
         scanButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_scan, true);
         scanButton.setText("扫描附近车辆\n8 秒窗口 · 自动过滤九号仪表");
         scanButton.setOnClickListener(view -> startScan(false));
@@ -1064,17 +1700,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         allParams.setMargins(0, 0, dp(8), 0);
         row.addView(allDeviceButton, allParams);
 
-        pairButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_pair, false);
-        pairButton.setText("重新配对\n连接后自动进行，失败可重试");
-        pairButton.setOnClickListener(view -> authenticate());
-        noChevron(pairButton);
-        row.addView(pairButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        cluster.addView(row);
-
-        cluster.addView(AppUi.space(this, 8));
-
-        disconnectButton = new LabActionButton(this, LabActionButton.MODE_LIST, R.drawable.ic_glyph_unlink, false);
-        disconnectButton.setText("断开连接");
+        disconnectButton = new LabActionButton(this, LabActionButton.MODE_TILE, R.drawable.ic_glyph_unlink, false);
+        disconnectButton.setText("断开连接\n结束当前 BLE 链路");
         disconnectButton.setOnClickListener(view -> {
             if (otaInProgress) {
                 status("写入进行中，暂不能断开。");
@@ -1084,7 +1711,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             status("正在断开…");
         });
         noChevron(disconnectButton);
-        cluster.addView(disconnectButton, new LinearLayout.LayoutParams(-1, -2));
+        row.addView(disconnectButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        cluster.addView(row);
         return cluster;
     }
 
@@ -1093,7 +1721,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         LinearLayout header = AppUi.row(this);
         header.setPadding(0, 0, 0, dp(10));
-        header.addView(AppUi.label(this, "附近设备"), new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(AppUi.label(this, "本机设备"), new LinearLayout.LayoutParams(0, -2, 1f));
         deviceHintView = AppUi.mono(this, "等待扫描", 10, AppUi.DIM);
         header.addView(deviceHintView);
         section.addView(header);
@@ -1424,6 +2052,98 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     // ------------------------------------------------------------ scan + link
 
+    // ------------------------------------------------------------ root 本机车辆
+
+    /** 用 root 读九号出行本机数据库：读到的车辆并入本机设备列表，会话密码同时进密钥库。 */
+    private void startRootRead() {
+        if (otaInProgress) {
+            status("写入进行中，请稍候。");
+            return;
+        }
+        if (rescueActive) {
+            status("救砖流程进行中，先结束再读取本机车辆。");
+            return;
+        }
+        if (rootReadInFlight) {
+            status("正在读取本机车辆…");
+            return;
+        }
+        rootReadInFlight = true;
+        if (rootReadButton != null) rootReadButton.setEnabled(false);
+        status("正在用 root 读取九号出行本机数据库…弹窗请点「允许」");
+        log("\n[ROOT] begin read cn.ninebot.ninebot/databases/device-db");
+
+        new Thread(() -> {
+            java.util.List<RootVehicleReader.Vehicle> vehicles = null;
+            String error = null;
+            try {
+                vehicles = RootVehicleReader.read(this);
+            } catch (Throwable failure) {
+                error = failure.getMessage() == null
+                        ? failure.getClass().getSimpleName() : failure.getMessage();
+            }
+            final java.util.List<RootVehicleReader.Vehicle> loaded = vehicles;
+            final String failure = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    if (loaded != null) for (RootVehicleReader.Vehicle vehicle : loaded) vehicle.wipe();
+                    return;
+                }
+                applyRootVehicles(loaded, failure);
+            });
+        }, "root-db-read").start();
+    }
+
+    private void applyRootVehicles(java.util.List<RootVehicleReader.Vehicle> vehicles, String error) {
+        rootReadInFlight = false;
+        if (rootReadButton != null) rootReadButton.setEnabled(!otaInProgress);
+        if (error != null) {
+            status("读取本机车辆失败：" + error);
+            log("[ROOT] failed: " + error);
+            return;
+        }
+        if (vehicles == null || vehicles.isEmpty()) {
+            status("九号出行里没有已配对车辆记录，先在官方 App 里配对一次。");
+            log("[ROOT] no paired vehicle in database");
+            return;
+        }
+
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        // 读库这几秒里用户可能已经改用蓝牙搜索：那就不把 root 记录塞回列表，只保留密钥
+        boolean bluetoothScanning = scanning;
+        int added = 0;
+        int keyed = 0;
+        for (RootVehicleReader.Vehicle vehicle : vehicles) {
+            // 只放内存：root 读来的是官方 App 的会话密码，没在本软件里配对过，
+            // 不能写进本机密钥库，只在本次运行里用来免按键
+            rememberSessionKey(vehicle.sn, vehicle.mac, vehicle.password16);
+            if (hasSessionKey(vehicle.sn, vehicle.mac)) keyed++;
+            log("[ROOT] " + vehicle.mac + " sn=" + vehicle.sn + " type=" + vehicle.deviceType
+                    + " key=" + (vehicle.password16 == null ? "—" : "16B"));
+
+            if (adapter != null && !bluetoothScanning) {
+                try {
+                    BluetoothDevice device = adapter.getRemoteDevice(vehicle.mac);
+                    String label = vehicle.sn.isEmpty() ? vehicle.name : vehicle.sn;
+                    rootHits.put(vehicle.mac.toUpperCase(java.util.Locale.US),
+                            new ScanHit(device, label, 0, true));
+                    added++;
+                } catch (Throwable ignored) {
+                    // 地址非法或蓝牙已关闭：跳过这一条，不影响其它车辆
+                }
+            }
+            vehicle.wipe();
+        }
+        renderHits();
+        if (bluetoothScanning) {
+            status("已读 " + vehicles.size() + " 台 · 密钥 " + keyed + " 条本次可用（当前在蓝牙搜索，不覆盖列表）");
+        } else if (added == 0) {
+            status("读到 " + vehicles.size() + " 条记录，但无法建立蓝牙句柄（检查蓝牙是否开启）。");
+        } else {
+            status("已读本机 " + added + " 台车辆 · 密钥 " + keyed + " 条本次可用");
+        }
+    }
+
     private void startScan(boolean unfiltered) {
         if (!rescueActive && connectedAddress != null && connectionIsRescue) {
             // 救砖页连着的车不归刷写页用，先释放
@@ -1455,6 +2175,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return;
         }
         scanHits.clear();
+        // 改用蓝牙搜索就丢掉上一轮 root 读到的记录，避免列表里混着两种来源
+        if (!rootHits.isEmpty()) {
+            rootHits.clear();
+            log("[SCAN] cleared root-read vehicles before bluetooth scan");
+        }
         scanRawResults.set(0);
         pairedFlags.clear();
         keyFlags.clear();
@@ -1567,10 +2292,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private List<ScanHit> visibleHits() {
         List<ScanHit> list = new ArrayList<>();
+        // root 读到的本机记录排在最前：它们确定是这台车用过的，且大多带密钥
+        list.addAll(rootHits.values());
         for (ScanHit hit : scanHits.values()) {
+            String address = hit.device.getAddress();
+            if (address != null && rootHits.containsKey(address.toUpperCase(java.util.Locale.US))) continue;
             if (activeScanUnfiltered || hit.isVehicleCandidate()) list.add(hit);
         }
         list.sort((left, right) -> {
+            if (left.fromRootDb != right.fromRootDb) return left.fromRootDb ? -1 : 1;
             boolean leftPaired = isPairedCached(left);
             boolean rightPaired = isPairedCached(right);
             if (leftPaired != rightPaired) return leftPaired ? -1 : 1;
@@ -1605,7 +2335,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         String address = hit.device.getAddress();
         Boolean cached = keyFlags.get(address);
         if (cached == null) {
-            cached = PairKeyStore.hasForName(this, hit.advertisedName);
+            // root 读来的记录可能只按 MAC 落了密钥，SN 与地址两种索引都要查
+            cached = PairKeyStore.hasForName(this, hit.advertisedName)
+                    || lookupSessionKey(hit.advertisedName, address) != null;
             keyFlags.put(address, cached);
         }
         return cached;
@@ -1623,13 +2355,16 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (isPairedCached(hit)) pairedHits++;
         }
         if (deviceHintView != null) {
+            int rootCount = rootHits.size();
             if (scanning) deviceHintView.setText("扫描中 · " + hits.size() + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
-            else if (hits.isEmpty()) deviceHintView.setText("等待扫描");
-            else deviceHintView.setText(hits.size() + " 台" + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
+            else if (hits.isEmpty()) deviceHintView.setText(rootCount > 0 ? "本机 " + rootCount + " 台" : "等待扫描");
+            else deviceHintView.setText(hits.size() + " 台"
+                    + (rootCount > 0 ? " · 本机 " + rootCount : "")
+                    + (pairedHits > 0 ? " · 已配对 " + pairedHits : ""));
         }
         if (hits.isEmpty()) {
             TextView empty = AppUi.text(this,
-                    scanning ? "正在搜索附近车辆…" : "暂无设备 · 点上方按钮开始扫描",
+                    scanning ? "正在搜索附近车辆…" : "暂无设备 · 点上方按钮扫描，或用 root 读取本机车辆",
                     12.5f, AppUi.DIM);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(12), dp(20), dp(12), dp(20));
@@ -1685,7 +2420,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         title.setEllipsize(TextUtils.TruncateAt.END);
         column.addView(title);
         String serial = hit.advertisedName == null ? hit.shortAddress() : hit.advertisedName;
-        TextView meta = AppUi.mono(this, serial + " · " + hit.rssi + " dBm", 10, AppUi.MUTED);
+        String metaText = hit.fromRootDb
+                ? serial + " · 本机记录 · " + hit.shortAddress()
+                : serial + " · " + hit.rssi + " dBm";
+        TextView meta = AppUi.mono(this, metaText, 10, AppUi.MUTED);
         meta.setPadding(0, dp(4), 0, 0);
         column.addView(meta);
         row.addView(column, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1757,6 +2495,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         connectedName = hit.advertisedName;
         connectedSerial = null;
         identity = null;
+        sessionKeyHex = null;
         pairingInProgress = false;
         lastConnectHit = hit;
         connectionIsRescue = asRescue;
@@ -1766,18 +2505,6 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         log("\n[LINK] connect " + hit.device.getAddress() + " name=" + hit.advertisedName);
         renderHits();
         updateConnectionUi(false);
-    }
-
-    private void authenticate() {
-        if (identity == null) {
-            status("尚未读取车辆身份，请先连接。");
-            return;
-        }
-        if (client.isAuthenticated()) {
-            status("车辆已认证，可直接写入。");
-            return;
-        }
-        executePairing();
     }
 
     /** 序列号优先：广播名可能被截断，车辆上报的 SN 更可靠。 */
@@ -1794,7 +2521,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     // ----------------------------------------------------------------- rescue
 
     private void switchToRescue() {
-        selectPage(1);
+        selectPage(2);
     }
 
     private void startRescue() {
@@ -1827,6 +2554,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         rescueSn = sn;
         prefs().edit().putString(PREF_RESCUE_SN, sn).apply();
         adoptManualKey(sn);
+        // 本机已经有这台车的密钥：救砖全程先免按键，只有认证没通过才退回按键
+        byte[] knownKey = lookupSessionKey(sn, null);
+        if (knownKey != null) {
+            log("[RESCUE] 本机已有 sn=" + sn + " 的密钥 fp=" + PairKeyStore.fingerprint(knownKey)
+                    + " · 连上后先免按键认证");
+        } else {
+            log("[RESCUE] 本机无 sn=" + sn + " 的密钥 · 将走按键配对"
+                    + "（仪表黑屏 / 关机时按不了键，需先填密钥）");
+        }
         rescueActive = true;
         rescueFlashStarted = false;
         rescuePairAttempts = 0;
@@ -1835,10 +2571,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
         armStallWatchdog();
 
+        if (connectedAddress != null && connectionIsRescue && connectedSerial == null) {
+            // 链路已经连上、只是车辆还没把身份报上来：等 onIdentity 到了它会接着做认证和开写
+            status("已连上仪表 · 正在等车辆上报身份，读到后自动认证开写");
+            return;
+        }
         if (connectedAddress != null && connectionIsRescue && sn.equals(connectedSerial)) {
             if (client.isAuthenticated()) {
                 status("已连接 " + sn + " · 直接写入");
                 beginRescueFlash();
+            } else if (rescueReuseSavedKey(sn)) {
+                // 已经连上、身份也读到了，只是还没认证：先拿本机密钥试，别急着让用户去按按键
+                status("已连接 " + sn + " · 正在用本机密钥认证，通过即开写");
             } else {
                 status("正在自动配对 " + sn + "…");
                 beginRescuePairing();
@@ -1846,17 +2590,28 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return;
         }
         if (connectedAddress != null && !connectionIsRescue) {
-            // 刷写页连着的车不归救砖用，先断掉再自己连
+            // 刷写页连着的车不归救砖用：先断掉，再把这一台按救砖链路重连。
+            // 关机 / 黑屏状态下广播名可能不带 SN，按名字找会白等，所以优先沿用手上这台。
+            final ScanHit previous = lastConnectHit;
+            final String linkedSerial = connectedSerial;
+            final boolean sameVehicle = (sn.equals(linkedSerial))
+                    || (previous != null && matchesRescueName(previous));
             status("正在释放刷写页的连接…");
             dropLink();
             handler.postDelayed(() -> {
                 if (!rescueActive) return;
+                if (sameVehicle && previous != null) {
+                    log("[RESCUE] 沿用刚连着的那台设备重连救砖链路 " + previous.device.getAddress());
+                    connectForRescue(previous);
+                    return;
+                }
                 ScanHit again = findRescueHit();
                 if (again != null) {
                     connectForRescue(again);
                 } else {
                     status("正在查找 SN " + sn + " 的仪表…");
                     startScan(false);
+                    handler.postDelayed(this::hintRescueNotFound, 8000L);
                 }
             }, 400L);
             return;
@@ -1868,6 +2623,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
         status("正在查找 SN " + sn + " 的仪表…");
         startScan(false);
+        handler.postDelayed(this::hintRescueNotFound, 8000L);
+    }
+
+    /** 关机 / 黑屏时广播名可能不含 SN：扫了一会儿还没匹配到，就给一条手动选择的出路。 */
+    private void hintRescueNotFound() {
+        if (!rescueActive || connectedAddress != null) return;
+        if (scanHits == null || scanHits.isEmpty()) return;
+        status("没找到名字含 " + rescueSn + " 的设备 · 可在「连接车辆」里手动选这台车，再回来点开始救砖");
+        log("[RESCUE] 按名字未匹配到 SN " + rescueSn + " · 列表已有 " + scanHits.size() + " 台，提示手动选择");
     }
 
     private ScanHit findRescueHit() {
@@ -1928,12 +2692,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                     return;
                 }
                 abortRescue("配对失败：" + safeMessage(error)
-                        + "（已自动重试一次，请确认车辆已开机、仪表停在密码界面并贴近仪表）");
+                        + "（已自动重试一次；仪表黑屏 / 关机时按不了键，请在密钥卡填一把密钥）");
                 return;
             }
             rescuePairAttempts = 0;
             rememberPairKey(key16);
+            sessionKeyHex = PairKeyStore.isUsable(key16) ? hexOf(key16) : null;
             updateConnectionUi(true);
+            refreshSessionKeyRow();
             if (rescueActive && !otaInProgress) {
                 // 配对一成功就直接写，不用再点一次开始
                 beginRescueFlash();
@@ -2022,7 +2788,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 return;
             }
             rememberPairKey(key16);
+            sessionKeyHex = PairKeyStore.isUsable(key16) ? hexOf(key16) : null;
             updateConnectionUi(true);
+            refreshSessionKeyRow();
             status(AdvancedOptions.pairKeyReuse(this)
                     ? "配对成功 · 密钥已记录，下次连这台车免按键"
                     : "配对成功 · 已认证，可写入固件");
@@ -2037,6 +2805,34 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return connectedSerial;
     }
 
+    private static String memoryKeyId(String serial, String address) {
+        String sn = serial == null ? "" : serial.trim().toUpperCase(Locale.US);
+        if (!sn.isEmpty()) return "sn:" + sn;
+        String mac = address == null ? "" : address.trim().toUpperCase(Locale.US);
+        return mac.isEmpty() ? null : "mac:" + mac;
+    }
+
+    /** root 读取或手填的密钥只进内存，不写本机库 —— 落盘只留给本软件配对成功的密钥。 */
+    private void rememberSessionKey(String serial, String address, byte[] key) {
+        if (key == null || !PairKeyStore.isUsable(key)) return;
+        String id = memoryKeyId(serial, address);
+        if (id == null) return;
+        sessionKeys.put(id, key.clone());
+    }
+
+    private boolean hasSessionKey(String serial, String address) {
+        String id = memoryKeyId(serial, address);
+        return id != null && sessionKeys.containsKey(id);
+    }
+
+    /** 取密钥：本机库（配对成功过的）优先，其次本次运行的内存密钥。 */
+    private byte[] lookupSessionKey(String serial, String address) {
+        byte[] saved = PairKeyStore.load(this, serial, address);
+        if (saved != null && PairKeyStore.isUsable(saved)) return saved;
+        String id = memoryKeyId(serial, address);
+        return id == null ? null : sessionKeys.get(id);
+    }
+
     /** 配对成功就把 16 字节会话密码按 SN 落盘；复用开关关着就完全不写。 */
     private void rememberPairKey(byte[] key16) {
         if (key16 == null || !AdvancedOptions.pairKeyReuse(this)) return;
@@ -2048,6 +2844,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return;
         }
         PairKeyStore.save(this, serial, connectedAddress, key16);
+        rememberSessionKey(serial, connectedAddress, key16);
         log("[PAIR] 密钥已保存 sn=" + (serial == null ? "?" : serial)
                 + " fp=" + PairKeyStore.fingerprint(key16));
     }
@@ -2060,7 +2857,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean trySavedKey(VehicleBleClient.Identity value) {
         String serial = value == null ? null : value.serial;
         if (serial == null || serial.isEmpty()) return false;
-        byte[] saved = PairKeyStore.load(this, serial, connectedAddress);
+        byte[] saved = lookupSessionKey(serial, connectedAddress);
         if (saved == null) {
             log("[PAIR] 本机没有 " + serial + " 的有效密钥，走按键配对");
             return false;
@@ -2072,10 +2869,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             return false;
         }
         if (!value.savedKey) {
-            // 车端密码槽是空的，本机这把已经没用了，清掉免得每次都白试一遍
-            log("[PAIR] 车端无密码（saved_key=0），本机密钥作废");
-            PairKeyStore.remove(this, serial, connectedAddress);
-            return false;
+            // 车端密码槽报空。以前这里直接把本机这把删掉并改走按键配对，
+            // 但关机 / 黑屏（IAP）状态下车辆可能还没把密码槽初始化好，报 0 并不等于密钥没用
+            // （实测：关机状态只要有密钥、能连上，就能认证通过并刷写）。
+            // 所以这里既不删也不跳过，照常用本机密钥试一次：真不对，车端静默丢弃 → 超时 → 自动回落按键。
+            log("[PAIR] 车端 saved_key=0 · 仍先试本机密钥（关机 / 黑屏时该标志可能尚未就绪）");
         }
         pairingInProgress = true;
         updateConnectionUi(false);
@@ -2105,6 +2903,20 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             }
         }));
         return true;
+    }
+
+    /**
+     * 救砖发起时的第一道判断：本机有没有这台车的密钥？
+     * 有就直接用这把密钥认证（这张单子由 trySavedKey 全权收尾，认证失败它会自己回落按键配对），
+     * 返回 false 表示本机没有可用密钥，可以放心走按键配对。
+     */
+    private boolean rescueReuseSavedKey(String sn) {
+        if (identity == null) return false;
+        if (sn != null && !sn.isEmpty() && !sn.equals(identity.serial)) {
+            log("[RESCUE] 本机身份 SN=" + identity.serial + " 与救砖 SN=" + sn + " 不一致，不套用密钥");
+            return false;
+        }
+        return trySavedKey(identity);
     }
 
     // --------------------------------------------------------------- firmware
@@ -2189,6 +3001,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private void confirmFirmwareOta(boolean tft) {
         if (otaInProgress) {
             status("已有写入正在进行。");
+            return;
+        }
+        // 拆页后救砖链路可能正占着同一条 BLE：已认证但还没进写入阶段时也要挡一下
+        if (rescueActive) {
+            status("救砖流程进行中，先结束救砖再写入常规固件。");
             return;
         }
         byte[] firmware = tft ? tftFirmware : disFirmware;
@@ -2735,6 +3552,27 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         boolean authenticated = connected && client.isAuthenticated();
         boolean linked = connectionVisibleHere() && connected;
         refreshHeroKeyHint();
+        updateDashboardHeader();
+        if (flashLinkView != null) {
+            boolean flashLinked = connectedAddress != null && !connectionIsRescue;
+            if (!flashLinked) {
+                flashLinkView.setText("未连接 · 先去「连接车辆」页连车");
+                flashLinkView.setTextColor(AppUi.DIM);
+            } else if (authenticated) {
+                String flashSerial;
+                try {
+                    flashSerial = client.maskedSerial();
+                } catch (Exception error) {
+                    flashSerial = "—";
+                }
+                flashLinkView.setText("已认证 · SN " + (TextUtils.isEmpty(flashSerial) ? "—" : flashSerial)
+                        + " · " + maskAddress(connectedAddress));
+                flashLinkView.setTextColor(AppUi.ACCENT);
+            } else {
+                flashLinkView.setText("已连接 · 未认证 · " + maskAddress(connectedAddress));
+                flashLinkView.setTextColor(AppUi.WARN);
+            }
+        }
         String chipText;
         int chipColor;
         int chipBg;
@@ -2792,11 +3630,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
 
         boolean busy = otaInProgress;
+        if (rootReadButton != null) rootReadButton.setEnabled(!busy && !rootReadInFlight);
         if (scanButton != null) scanButton.setEnabled(!linked && !busy);
         if (allDeviceButton != null) allDeviceButton.setEnabled(!busy);
-        if (pairButton != null) {
-            pairButton.setEnabled(linked && !authenticated && identity != null && !busy && !pairingInProgress);
-        }
         if (disconnectButton != null) disconnectButton.setEnabled(linked && !busy);
         if (disPickButton != null) disPickButton.setEnabled(!busy);
         if (tftPickButton != null) tftPickButton.setEnabled(!busy);
@@ -2825,6 +3661,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override public void onIdentity(VehicleBleClient.Identity value) {
         runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
             identity = value;
             connectedSerial = value.serial;
             log("\n[IDENTITY] sn=" + value.serial
@@ -2872,6 +3709,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override public void onAuthenticated() {
         runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
             pairingInProgress = false;
             connectRetries = 0;
             rememberPairedDevice();
@@ -2882,11 +3720,14 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 return;
             }
             status("认证成功 · 可写入 DIS / TFT 固件");
+            if (currentPage == 0) refreshDashboardTelemetry();
         });
     }
 
     @Override public void onDisconnected(String reason) {
         runOnUiThread(() -> {
+            // 退出瞬间还会收到一次断开回调：别在这时候再拉起自动重连
+            if (isFinishing() || isDestroyed()) return;
             boolean hadIdentity = identity != null;
             boolean wasRescueLink = connectionIsRescue;
             boolean wasWifi = wifiOtaInProgress;
@@ -2895,6 +3736,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             connectedName = null;
             connectedSerial = null;
             identity = null;
+            sessionKeyHex = null;
             connectionIsRescue = false;
             pairingInProgress = false;
             tftStopRequested = false;
@@ -2999,6 +3841,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     private void status(String message) {
         if (statusLineView != null) statusLineView.setText(message);
+        if (windowStatusView != null) windowStatusView.setText(message);
     }
 
     private void log(String line) {
@@ -3177,6 +4020,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override protected void onDestroy() {
         FirstRunGate.dismiss();
+        // 窗口/下拉还开着就退出会漏 window：这里先收掉，免得下次进来叠一层
+        if (devicePicker != null && devicePicker.isShowing()) devicePicker.dismiss();
+        devicePicker = null;
+        if (linkWindow != null && linkWindow.isShowing()) linkWindow.dismiss();
+        linkWindow = null;
         RawBleLog.end(this);
         handler.removeCallbacksAndMessages(null);
         if (scanning && scanner != null) {
@@ -3210,11 +4058,18 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         final BluetoothDevice device;
         final String advertisedName;
         final int rssi;
+        /** true 表示这条不是扫描到的，而是 root 从本机九号数据库读出来的车辆。 */
+        final boolean fromRootDb;
 
         ScanHit(BluetoothDevice device, String advertisedName, int rssi) {
+            this(device, advertisedName, rssi, false);
+        }
+
+        ScanHit(BluetoothDevice device, String advertisedName, int rssi, boolean fromRootDb) {
             this.device = device;
             this.advertisedName = advertisedName;
             this.rssi = rssi;
+            this.fromRootDb = fromRootDb;
         }
 
         String shortAddress() {

@@ -1,10 +1,10 @@
 {
-  "version": "1.5.81",
-  "version_code": 90,
-  "tag": "v1.5.81",
-  "notes": "救砖模式与刷写页走同一套自动回退：本机密钥认证无应答或被拒，直接自动改用按键配对，不停下来问、也不中止救砖（补了 [RESCUE] 日志前缀便于排查）。救砖按键配对失败不再立刻中止，自动再给一次 60 秒窗口，第二次仍失败才中止并说明原因；每次点开始救砖都会清零重试计数。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.81/NinebotLab-1.5.81-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.81-debug.apk",
-  "apk_name": "NinebotLab-1.5.81-debug.apk",
-  "apk_size": 4109347
+  "version": "1.5.104",
+  "version_code": 113,
+  "tag": "v1.5.104",
+  "notes": "关机 / 黑屏也能救砖：有密钥就能连上即刷，saved_key=0 不再误删本机密钥；救砖页改为密钥优先、进页面即查密钥并在底部状态栏提示；首页改成九号 App 式车况卡 + 本机设备下拉静默配对，连接页独立成窗口，会话密钥配对成功才显示；修复首页连车「无法写入通知符」。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.104/NinebotLab-1.5.104-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.104-debug.apk",
+  "apk_name": "NinebotLab-1.5.104-debug.apk",
+  "apk_size": 4134847
 }
