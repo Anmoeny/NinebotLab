@@ -41,7 +41,7 @@ final class LightingStudioPage {
         /** 直接把这包固件写进 DIS（要求已配对）。 */
         void studioWriteDis(byte[] firmware, String fileName);
 
-        /** 只落盘到固件下载目录，方便分享或稍后刷。 */
+        /** 由用户在系统文件选择器里自选导出位置。 */
         void studioExportFirmware(byte[] firmware, String fileName);
     }
 

@@ -54,6 +54,7 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -80,6 +81,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private static final int REQ_PICK_TFT = 4202;
     private static final int REQ_PICK_DIS_RESCUE = 4203;
     private static final int REQ_PICK_TFT_RESCUE = 4204;
+    private static final int REQ_EXPORT_LIGHTING = 4205;
+
+    /** 「仅导出 .bin」挂起的固件，等用户在系统文件选择器里选好落盘位置再写。 */
+    private byte[] pendingStudioExport;
+    private String pendingStudioExportName;
     private static final String PREFS = "ninebot_lab_console";
     private static final String PREF_DISCLAIMER = "disclaimer_v1";
     private static final String PREF_RESCUE_SN = "rescue_serial_v1";
@@ -331,18 +337,19 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         @Override public void studioExportFirmware(byte[] firmware, String fileName) {
             runOnUiThread(() -> {
+                pendingStudioExport = firmware;
+                pendingStudioExportName = fileName;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/octet-stream");
+                intent.putExtra(Intent.EXTRA_TITLE, fileName);
                 try {
-                    java.io.File file = FirmwareRepository.file(MainActivity.this, fileName);
-                    java.io.File parent = file.getParentFile();
-                    if (parent != null && !parent.exists()) parent.mkdirs();
-                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
-                        out.write(firmware);
-                    }
-                    renderDownloadedInto(downloadedHost, false);
-                    renderDownloadedInto(rescueDownloadedHost, true);
-                    status("已导出 " + fileName + "（" + (firmware.length / 1024) + " KB）到固件下载目录");
+                    startActivityForResult(intent, REQ_EXPORT_LIGHTING);
+                    status("请选择 " + fileName + " 的自定义导出位置…");
                 } catch (Exception failure) {
-                    status("导出失败：" + (failure.getMessage() == null ? failure.toString() : failure.getMessage()));
+                    pendingStudioExport = null;
+                    pendingStudioExportName = null;
+                    status("无法打开导出位置选择器：" + (failure.getMessage() == null ? failure.toString() : failure.getMessage()));
                 }
             });
         }
@@ -3192,7 +3199,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private boolean trySavedKey(VehicleBleClient.Identity value) {
         String serial = value == null ? null : value.serial;
         if (serial == null || serial.isEmpty()) return false;
-        byte[] stored = PairKeyStore.load(this, serial, connectedAddress);
+        // root 读来的密钥最优先：本机库里就算存着旧的密钥，也先拿 root 这把去认证，
+        // 认证通过后由 onAuthenticated 把它写进本机库（pendingRoot* 已挂好）
+        byte[] rootKey = rootSessionKey(serial, connectedAddress);
+        if (rootKey != null) {
+            return attemptKeyLogin(value, serial, rootKey, true);
+        }
         byte[] saved = lookupSessionKey(serial, connectedAddress);
         if (saved == null) {
             log("[PAIR] 本机没有 " + serial + " 的有效密钥，走按键配对");
@@ -3204,6 +3216,26 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             PairKeyStore.remove(this, serial, connectedAddress);
             return false;
         }
+        return attemptKeyLogin(value, serial, saved, false);
+    }
+
+    /** 本次运行 root 从九号出行库里读来、还没写过库的密钥（按 SN 或 MAC 索引）。 */
+    private byte[] rootSessionKey(String serial, String address) {
+        for (String id : new String[]{memoryKeyId(serial, null), memoryKeyId(null, address)}) {
+            if (id == null || !rootKeyIds.contains(id)) continue;
+            byte[] key = sessionKeys.get(id);
+            if (key != null && PairKeyStore.isUsable(key)) return key;
+            rootKeyIds.remove(id);
+        }
+        return null;
+    }
+
+    /**
+     * 用一把密钥发起免按键认证。fromRoot 表示这把是 root 读来的：
+     * 先挂到 pendingRoot*，认证通过才落盘；没通过就撤掉 root 标记，
+     * 本机库里还存着别的密钥的话接着试，最后才回落按键配对。
+     */
+    private boolean attemptKeyLogin(VehicleBleClient.Identity value, String serial, byte[] key, boolean fromRoot) {
         if (!value.savedKey) {
             // 车端密码槽报空。以前这里直接把本机这把删掉并改走按键配对，
             // 但关机 / 黑屏（IAP）状态下车辆可能还没把密码槽初始化好，报 0 并不等于密钥没用
@@ -3211,15 +3243,11 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             // 所以这里既不删也不跳过，照常用本机密钥试一次：真不对，车端静默丢弃 → 超时 → 自动回落按键。
             log("[PAIR] 车端 saved_key=0 · 仍先试本机密钥（关机 / 黑屏时该标志可能尚未就绪）");
         }
-        // 本机库里没有、但这次是从 root 读来的：先不动库，等认证真的通过再补写
-        String memId = memoryKeyId(serial, connectedAddress);
-        boolean fromRoot = (stored == null || !PairKeyStore.isUsable(stored))
-                && memId != null && rootKeyIds.contains(memId);
         if (fromRoot) {
             pendingRootSerial = serial;
             pendingRootAddress = connectedAddress;
-            pendingRootKey = saved.clone();
-            log("[PAIR] 本次使用的是 root 读到的密钥 · 认证通过后写入本机库");
+            pendingRootKey = key.clone();
+            log("[PAIR] 本次优先使用 root 读到的密钥 · 认证通过后写入本机库");
         } else {
             pendingRootSerial = null;
             pendingRootAddress = null;
@@ -3227,25 +3255,46 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         }
         pairingInProgress = true;
         updateConnectionUi(false);
-        status("已找到本机密钥 · 正在免按键认证…");
-        log("[PAIR] reuse sn=" + serial + " fp=" + PairKeyStore.fingerprint(saved));
-        client.login(value, saved).whenComplete((unused, error) -> runOnUiThread(() -> {
+        status(fromRoot ? "已找到 root 读到的密钥 · 正在免按键认证…" : "已找到本机密钥 · 正在免按键认证…");
+        log("[PAIR] reuse sn=" + serial + " fp=" + PairKeyStore.fingerprint(key) + (fromRoot ? " · root" : ""));
+        client.login(value, key).whenComplete((unused, error) -> runOnUiThread(() -> {
             if (error == null) return; // 成功由 onAuthenticated 收尾
             pairingInProgress = false;
             pendingRootSerial = null;
             pendingRootAddress = null;
             pendingRootKey = null;
             String message = safeMessage(error);
+            String tag = rescueActive ? "[RESCUE] " : "[PAIR] ";
+            if (fromRoot) {
+                // root 读来的这把没通过：不算数，撤掉标记、清掉内存里的这把，
+                // 再把本机保存的密钥（如果和它不同）拿出来试，最后才走按键配对
+                for (String id : new String[]{memoryKeyId(serial, null), memoryKeyId(null, connectedAddress)}) {
+                    if (id == null) continue;
+                    rootKeyIds.remove(id);
+                    sessionKeys.remove(id);
+                }
+                log(tag + "root 密钥未通过（" + message + "）· 改试本机保存的密钥");
+                byte[] storedKey = PairKeyStore.load(this, serial, connectedAddress);
+                if (storedKey != null && PairKeyStore.isUsable(storedKey) && !Arrays.equals(storedKey, key)) {
+                    attemptKeyLogin(value, serial, storedKey, false);
+                    return;
+                }
+                status("root 密钥未通过 · 自动改用按键配对…");
+                if (rescueActive) {
+                    beginRescuePairing();
+                } else {
+                    executePairing();
+                }
+                return;
+            }
             if (message != null && message.contains("超时")) {
                 // 车端对错误的密钥是静默丢弃，不回答任何错误码，所以这里只能看到超时。
                 // 超时既可能是密钥对不上、也可能只是车刚上电，但用户要的是自动往前走，
                 // 所以不再弹窗询问，直接改用按键配对（条目保留，下次还值得再试一遍）。
-                log((rescueActive ? "[RESCUE] " : "[PAIR] ")
-                        + "密钥认证无应答（车端静默丢弃）：" + message + " · 自动改用按键配对");
+                log(tag + "密钥认证无应答（车端静默丢弃）：" + message + " · 自动改用按键配对");
                 status("本机密钥无应答 · 已自动改用按键配对…");
             } else {
-                log((rescueActive ? "[RESCUE] " : "[PAIR] ")
-                        + "本机密钥被拒绝：" + message + " · 自动改用按键配对");
+                log(tag + "本机密钥被拒绝：" + message + " · 自动改用按键配对");
                 PairKeyStore.remove(this, serial, connectedAddress);
                 status("本机密钥已失效（车端密码被其他客户端覆盖）· 已自动改用按键配对…");
             }
@@ -3294,6 +3343,44 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_LIGHTING) {
+            byte[] firmware = pendingStudioExport;
+            String pendingName = pendingStudioExportName;
+            pendingStudioExport = null;
+            pendingStudioExportName = null;
+            if (firmware == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                status("已取消导出，未写入文件");
+                return;
+            }
+            Uri uri = data.getData();
+            String savedName = queryDisplayName(uri);
+            if (TextUtils.isEmpty(savedName)) savedName = pendingName;
+            final String targetName = savedName;
+            new Thread(() -> {
+                try {
+                    OutputStream out = getContentResolver().openOutputStream(uri, "wt");
+                    if (out == null) throw new IOException("无法写入所选位置");
+                    try {
+                        out.write(firmware);
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+                    runOnUiThread(() -> {
+                        status("已导出 " + targetName + "（" + (firmware.length / 1024) + " KB）到所选位置");
+                        log("[LIGHT] export ok name=" + targetName + " size=" + firmware.length + " uri=" + uri);
+                    });
+                } catch (Exception failure) {
+                    String msg = failure.getMessage() == null ? failure.toString() : failure.getMessage();
+                    runOnUiThread(() -> {
+                        status("导出失败：" + msg);
+                        log("[LIGHT] export failed: " + msg);
+                    });
+                }
+            }, "lighting-export").start();
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         if (requestCode != REQ_PICK_DIS && requestCode != REQ_PICK_TFT
                 && requestCode != REQ_PICK_DIS_RESCUE && requestCode != REQ_PICK_TFT_RESCUE) return;

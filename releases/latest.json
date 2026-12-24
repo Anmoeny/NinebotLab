@@ -1,10 +1,10 @@
 {
-  "version": "1.5.111",
-  "version_code": 120,
-  "tag": "v1.5.111",
-  "notes": "root 密钥认证通过即落盘（不再只当临时密钥）；点「开始救砖」不再弹教程/无密钥提示，直接开跑；「清除全部密钥」连内存密钥一起清，救砖配对密钥不受复用开关影响一律落盘；root 读车先清空设备列表；首页固件版本卡改两行显示并独立线程读取。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.111/NinebotLab-1.5.111-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.111-debug.apk",
-  "apk_name": "NinebotLab-1.5.111-debug.apk",
-  "apk_size": 4141391
+  "version": "1.5.113",
+  "version_code": 122,
+  "tag": "v1.5.113",
+  "notes": "root 读到的密钥优先：本次运行 root 从九号出行读到的密钥先用于免按键认证，通过才写进本机库（未通过撤标记，回落本机保存密钥/按键配对）；氛围灯工坊「仅导出 .bin」改为系统文件选择器自选导出目录。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.113/NinebotLab-1.5.113-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.113-debug.apk",
+  "apk_name": "NinebotLab-1.5.113-debug.apk",
+  "apk_size": 4143303
 }
