@@ -31,6 +31,10 @@ public class BleManualActivity extends Activity {
     private static final long COOLDOWN_MS = 220L;
     /** debugExchange 内部 2.5 s 超时，这里留一点余量。 */
     private static final long HARDCAP_MS = 3200L;
+    /** 这些帧的应答只显示 RX 明文 hex，不做寄存器翻译（数据不是常规数值）。 */
+    private static final String[] RAW_ONLY_FRAMES = {
+            "5AA5013E02015302", // MCU 0x02 / 寄存器 0x53 限速安全锁
+    };
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView statusView;
@@ -292,6 +296,7 @@ public class BleManualActivity extends Activity {
         answer.setTextColor(AppUi.DIM);
         answer.setText("· 加密发送中…");
         long started = System.currentTimeMillis();
+        boolean rawOnly = isRawOnlyFrame(frame);
         // 兜底：正常由 debugExchange 的 2.5 s 超时收尾，这里只防回调彻底不来把状态锁死
         handler.postDelayed(() -> busy = false, HARDCAP_MS);
         client.debugExchange(plain, true).whenComplete((reply, error) ->
@@ -309,8 +314,10 @@ public class BleManualActivity extends Activity {
                         answer.setTextColor(AppUi.TEXT);
                         text.append("RX·DEC ").append(BleFrameCodec.hexLine(reply))
                                 .append(" · ").append(cost).append(" ms");
-                        List<String> lines = BleFrameCodec.decode(reply);
-                        for (String line : lines) text.append('\n').append("    ").append(line);
+                        if (!rawOnly) {
+                            List<String> lines = BleFrameCodec.decode(reply);
+                            for (String line : lines) text.append('\n').append("    ").append(line);
+                        }
                     }
                     answer.setText(text.toString());
                     handler.postDelayed(() -> busy = false, COOLDOWN_MS);
@@ -333,6 +340,15 @@ public class BleManualActivity extends Activity {
             statusView.setTextColor(AppUi.DIM);
             statusView.setText("未连接 · 回首页连上车辆才能加密发送，现在只能点右侧「填入」手动发");
         }
+    }
+
+    /** 该帧应答是否只显示 RX 明文 hex、不自动翻译。 */
+    private static boolean isRawOnlyFrame(String frame) {
+        String compact = frame.replace(" ", "").toUpperCase(java.util.Locale.US);
+        for (String raw : RAW_ONLY_FRAMES) {
+            if (raw.equals(compact)) return true;
+        }
+        return false;
     }
 
     private static String describe(Throwable error) {
