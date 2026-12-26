@@ -8,6 +8,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -50,11 +52,11 @@ final class LightingStudioPage {
     private final Context context;
     private final Host host;
     private final ScrollView scroll;
-    private final LightingPreviewView preview;
+    private LightingPreviewView preview;
     private final Map<String, TextView> values = new LinkedHashMap<>();
-    private final TextView summaryView;
-    private final TextView modelTagView;
-    private final TextView baseAssetView;
+    private TextView summaryView;
+    private TextView modelTagView;
+    private TextView baseAssetView;
     private TextView lastWrittenView;
 
     private final List<LightingFirmwareBuilder.ModelSpec> specs =
@@ -63,6 +65,7 @@ final class LightingStudioPage {
     private LightingStudioConfig config = LightingStudioConfig.defaults();
     private boolean generating;
 
+    private LinearLayout body;
     private TextView probeView;
     private TextView probeButton;
     private final android.os.Handler probeHandler =
@@ -81,9 +84,25 @@ final class LightingStudioPage {
         scroll = new ScrollView(context);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
-        LinearLayout body = AppUi.column(context);
+        body = AppUi.column(context);
         body.setPadding(0, AppUi.dp(context, 2), 0, AppUi.dp(context, 20));
+        scroll.addView(body);
+        renderBody();
+    }
 
+    /** 兼容性风险未手动确认时，只渲染说明与确认卡；确认后才展开工坊正文。 */
+    private void renderBody() {
+        body.removeAllViews();
+        body.addView(createPortNotice());
+        body.addView(AppUi.space(context, 10));
+        body.addView(createIntroCard());
+        body.addView(AppUi.space(context, 10));
+        body.addView(createCompatibilityCard());
+        body.addView(AppUi.space(context, 10));
+        if (!AdvancedOptions.lightingCompatConfirmed(context)) {
+            body.addView(createRiskConfirmCard());
+            return;
+        }
         body.addView(createPortNotice());
         body.addView(AppUi.space(context, 10));
         body.addView(createIntroCard());
@@ -189,7 +208,6 @@ final class LightingStudioPage {
         body.addView(AppUi.space(context, 12));
         body.addView(createThrottleProbe());
 
-        scroll.addView(body);
         loadForSpec();
     }
 
@@ -208,6 +226,8 @@ final class LightingStudioPage {
     }
 
     // ------------------------------------------------------------ cards
+
+    static final String CONFIRM_PHRASE = "我已确认上述风险";
 
     private static final String UPSTREAM_REPO = "https://github.com/jun231123/NinebotDebug";
     private static final String UPSTREAM_TAG = "v2.9.1-ambient-test";
@@ -274,6 +294,82 @@ final class LightingStudioPage {
         screen.setPadding(0, dp(9), 0, 0);
         card.addView(screen);
         return card;
+    }
+
+    /**
+     * 风险确认卡：必须手动输入「我已确认上述风险」才展开工坊正文。
+     * 输入框禁用长按选择、复制粘贴和输入法建议，防止粘贴绕过。
+     */
+    private View createRiskConfirmCard() {
+        LinearLayout card = AppUi.card(context);
+        card.setPadding(dp(14), dp(13), dp(14), dp(14));
+        TextView title = AppUi.text(context, "使用前确认", 13, AppUi.ACCENT);
+        title.setTypeface(AppUi.MEDIUM);
+        card.addView(title);
+
+        TextView bodyText = AppUi.text(context,
+                "氛围灯工坊会生成一份改过灯光配置的 DIS 控制器固件并刷写到车上。不同车型、不同固件版本兼容性不一致，"
+                        + "刷入后可能灯光异常、控制器不工作甚至无法启动；请在刷写前确认固件与你的车型、硬件版本匹配，并自行备份原厂固件。"
+                        + "因使用本功能造成的设备异常、数据丢失或其它损失由使用者自行承担。不确定是否兼容时请勿使用。",
+                11.5f, AppUi.MUTED);
+        bodyText.setLineSpacing(dp(4), 1f);
+        bodyText.setPadding(0, dp(8), 0, 0);
+        card.addView(bodyText);
+
+        TextView prompt = AppUi.text(context, "请手动输入「我已确认上述风险」后解锁（不支持复制粘贴）：", 11.5f, AppUi.TEXT);
+        prompt.setPadding(0, dp(12), 0, dp(8));
+        card.addView(prompt);
+
+        EditText input = new EditText(context) {
+            @Override public boolean onTextContextMenuItem(int id) {
+                return false;   // 复制 / 剪切 / 粘贴 / 全选一律不响应
+            }
+        };
+        AppUi.input(input);
+        input.setSelectAllOnFocus(false);
+        input.setTextIsSelectable(false);
+        input.setLongClickable(false);
+        input.setSingleLine(true);
+        input.setHint("在此输入确认文字");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        input.setTypeface(AppUi.MONO);
+        input.setCustomSelectionActionModeCallback(disabledActionMode());
+        input.setCustomInsertionActionModeCallback(disabledActionMode());
+        card.addView(input, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView confirm = AppUi.button(context, "确认并进入工坊", true);
+        confirm.setEnabled(false);
+        LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(-1, dp(46));
+        confirmLp.topMargin = dp(12);
+        card.addView(confirm, confirmLp);
+
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                String text = s == null ? "" : s.toString().trim();
+                confirm.setEnabled(CONFIRM_PHRASE.contentEquals(text));
+            }
+        });
+        confirm.setOnClickListener(view -> {
+            if (!CONFIRM_PHRASE.contentEquals(String.valueOf(input.getText()).trim())) return;
+            AdvancedOptions.setLightingCompatConfirmed(context, true);
+            renderBody();
+            if (preview != null) preview.startAnimation();
+            host.studioStatus("已确认兼容性风险，工坊已解锁");
+        });
+        return card;
+    }
+
+    private static android.view.ActionMode.Callback disabledActionMode() {
+        return new android.view.ActionMode.Callback() {
+            @Override public boolean onCreateActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
+            @Override public boolean onPrepareActionMode(android.view.ActionMode mode, android.view.Menu menu) { return false; }
+            @Override public boolean onActionItemClicked(android.view.ActionMode mode, android.view.MenuItem item) { return false; }
+            @Override public void onDestroyActionMode(android.view.ActionMode mode) { }
+        };
     }
 
     /** 一行「系列 + 说明」，系列名加粗占固定宽度，右侧说明自动换行。 */

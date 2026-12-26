@@ -442,7 +442,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         tabRescueView = pageTab("救砖模式");
         tabRescueView.setOnClickListener(view -> selectPage(2));
         tabLightingView = pageTab("氛围灯工坊");
-        tabLightingView.setOnClickListener(view -> requestLightingPage());
+        tabLightingView.setOnClickListener(view -> selectPage(3));
 
         track.addView(tabDashboardView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         track.addView(tabFlashView, new LinearLayout.LayoutParams(0, dp(34), 1f));
@@ -450,18 +450,6 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         track.addView(tabLightingView, new LinearLayout.LayoutParams(0, dp(34), 1f));
         bar.addView(track, new LinearLayout.LayoutParams(-1, -2));
         return bar;
-    }
-
-    /** 首次进入氛围灯工坊前必须手动输入确认兼容性风险，确认过才真正切页。 */
-    private void requestLightingPage() {
-        if (AdvancedOptions.lightingCompatConfirmed(this)) {
-            selectPage(3);
-            return;
-        }
-        LightingCompatDialog.show(this, () -> {
-            AdvancedOptions.setLightingCompatConfirmed(this, true);
-            selectPage(3);
-        });
     }
 
     private TextView pageTab(String text) {
