@@ -1664,22 +1664,29 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         // 标题右侧的「赞助一下」：高亮文字 + 下划线，点一下进关于页看赞赏码
         LinearLayout sponsor = AppUi.column(this);
-        sponsor.setGravity(Gravity.CENTER_HORIZONTAL);
         sponsor.setClickable(true);
         sponsor.setFocusable(true);
-        sponsor.setPadding(dp(8), dp(2), dp(8), dp(2));
+        sponsor.setPadding(0, dp(1), 0, dp(1));
         AppMotion.pressFeedback(sponsor);
-        TextView sponsorText = AppUi.text(this, "赞助一下", 13f, AppUi.ACCENT);
+        TextView sponsorText = AppUi.text(this, "赞助一下", 12.5f, AppUi.ACCENT);
         sponsorText.setTypeface(AppUi.MEDIUM);
-        sponsor.addView(sponsorText);
+        sponsor.addView(sponsorText, new LinearLayout.LayoutParams(-2, -2));
         View sponsorLine = new View(this);
         sponsorLine.setBackgroundColor(AppUi.ACCENT);
-        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(-1, dp(2));
+        // 先用固定宽度占位（不能 MATCH_PARENT，否则会把左边标题挤扁），布局完成后再对齐到文字宽度
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(48), dp(2));
         lineLp.topMargin = dp(3);
         sponsor.addView(sponsorLine, lineLp);
+        sponsorText.post(() -> {
+            int width = sponsorText.getWidth();
+            if (width <= 0) return;
+            android.view.ViewGroup.LayoutParams lp = sponsorLine.getLayoutParams();
+            lp.width = width;
+            sponsorLine.setLayoutParams(lp);
+        });
         sponsor.setOnClickListener(view -> startActivity(new Intent(this, AboutActivity.class)));
         LinearLayout.LayoutParams sponsorLp = new LinearLayout.LayoutParams(-2, -2);
-        sponsorLp.setMargins(0, 0, dp(10), 0);
+        sponsorLp.setMargins(dp(4), 0, dp(12), 0);
         header.addView(sponsor, sponsorLp);
 
         UiIconView info = new UiIconView(this, "info", AppUi.MUTED);
