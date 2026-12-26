@@ -202,6 +202,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private ScrollView dashboardScroll;
     private TextView tabDashboardView;
     private LinearLayout homeArea;
+    private LinearLayout supportTipView;
     private LinearLayout tabHomeLinkView;
     private Dialog linkWindow;
     private PopupWindow devicePicker;
@@ -413,6 +414,10 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         lightingScroll = (ScrollView) lightingStudio.view();
         // 首页 = 标签行 + 车况卡片；「连接车辆」是独立窗口，linkScroll 由窗口持有
         homeArea = AppUi.column(this);
+        supportTipView = buildSupportTip();
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-1, -2);
+        tipLp.bottomMargin = dp(10);
+        homeArea.addView(supportTipView, tipLp);
         homeArea.addView(buildHomeTabBar(), new LinearLayout.LayoutParams(-1, -2));
         homeArea.addView(dashboardScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -490,8 +495,41 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (lighting) lightingStudio.onShown();
             else lightingStudio.onHidden();
         }
+        if (dashboard) showSupportTip();
         updateConnectionUi(client.isAuthenticated());
         if (rescue) announceRescueKeyState();
+    }
+
+    /** 首页顶部绿色提示条：每次进入首页出现，点一下去关于页给作者支持。 */
+    private LinearLayout buildSupportTip() {
+        LinearLayout tip = AppUi.row(this);
+        tip.setGravity(Gravity.CENTER_VERTICAL);
+        tip.setPadding(dp(14), dp(10), dp(10), dp(10));
+        tip.setBackground(AppUi.shape(this, 0xFF1E8E4E, 0xFF2BB866, 14));
+        tip.setClickable(true);
+        tip.setFocusable(true);
+        tip.setVisibility(View.GONE);
+        AppMotion.pressFeedback(tip);
+
+        TextView text = AppUi.text(this, "如果觉得好用 不妨给支持一下作者", 12.5f, 0xFFFFFFFF);
+        text.setTypeface(AppUi.MEDIUM);
+        tip.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView arrow = AppUi.text(this, "去看看 ›", 12f, 0xFFE3FFEE);
+        arrow.setTypeface(AppUi.MEDIUM);
+        tip.addView(arrow);
+
+        tip.setOnClickListener(view -> startActivity(new Intent(this, AboutActivity.class)));
+        return tip;
+    }
+
+    /** 每次切到首页（含回到前台）时把绿色提示条带入场动画显示出来。 */
+    private void showSupportTip() {
+        if (supportTipView == null || currentPage != 0) return;
+        supportTipView.setVisibility(View.VISIBLE);
+        supportTipView.setAlpha(0f);
+        supportTipView.setTranslationY(-dp(14));
+        supportTipView.animate().alpha(1f).translationY(0f).setDuration(220).start();
     }
 
     /** 这条链路是不是属于当前这一页。 */
@@ -4243,6 +4281,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
         refreshUpdateBadge();
         UpdateInstaller.resumePending(this);
+        showSupportTip();
     }
 
     /** 已下载固件没变化就不重建列表，避免每次回到首页把滚动位置顶回顶部。 */

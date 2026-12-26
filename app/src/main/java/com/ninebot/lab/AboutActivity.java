@@ -53,6 +53,28 @@ public final class AboutActivity extends Activity {
         LinearLayout body = AppUi.column(this);
         body.setPadding(0, dp(2), 0, dp(24));
 
+        // 赞赏码放在关于页最顶部
+        LinearLayout supportCard = AppUi.card(this);
+        supportCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        supportCard.setPadding(dp(16), dp(14), dp(16), dp(14));
+        TextView supportTitle = AppUi.text(this, "赞赏码", 12, AppUi.DIM);
+        supportTitle.setTypeface(AppUi.MEDIUM);
+        supportTitle.setGravity(Gravity.CENTER);
+        supportCard.addView(supportTitle);
+        ImageView supportImage = new ImageView(this);
+        supportImage.setImageResource(com.ninebot.lab.R.drawable.ic_about_zan);
+        supportImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        supportImage.setAdjustViewBounds(true);
+        LinearLayout.LayoutParams supportLp = new LinearLayout.LayoutParams(dp(220), -2);
+        supportLp.topMargin = dp(8);
+        supportCard.addView(supportImage, supportLp);
+        TextView supportNote = AppUi.text(this, "如果觉得好用，欢迎扫码支持一下作者", 11.5f, AppUi.MUTED);
+        supportNote.setGravity(Gravity.CENTER);
+        supportNote.setPadding(0, dp(8), 0, 0);
+        supportCard.addView(supportNote);
+        body.addView(supportCard);
+        body.addView(AppUi.space(this, 14));
+
         LinearLayout hero = AppUi.card(this);
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
 
