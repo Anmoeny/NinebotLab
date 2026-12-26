@@ -202,7 +202,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private ScrollView dashboardScroll;
     private TextView tabDashboardView;
     private LinearLayout homeArea;
-    private LinearLayout supportTipView;
+    private View supportTipAnchor;
+    private PopupWindow supportTipWindow;
     private LinearLayout tabHomeLinkView;
     private Dialog linkWindow;
     private PopupWindow devicePicker;
@@ -293,6 +294,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         client = new VehicleBleClient(this, this);
         tftWifiOtaClient = new TftWifiOtaClient();
         setContentView(createContentView());
+        if (supportTipAnchor != null) {
+            supportTipAnchor.postDelayed(this::showSupportTip, 700L);   // 等首屏布局完成再定位弹出
+        }
         updateConnectionUi(false);
         status("待命 · 先扫描并连接车辆");
         startLaunchUpdateCheck();
@@ -414,10 +418,6 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         lightingScroll = (ScrollView) lightingStudio.view();
         // 首页 = 标签行 + 车况卡片；「连接车辆」是独立窗口，linkScroll 由窗口持有
         homeArea = AppUi.column(this);
-        supportTipView = buildSupportTip();
-        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-1, -2);
-        tipLp.bottomMargin = dp(10);
-        homeArea.addView(supportTipView, tipLp);
         homeArea.addView(buildHomeTabBar(), new LinearLayout.LayoutParams(-1, -2));
         homeArea.addView(dashboardScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -495,23 +495,24 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             if (lighting) lightingStudio.onShown();
             else lightingStudio.onHidden();
         }
-        if (dashboard) showSupportTip();
         updateConnectionUi(client.isAuthenticated());
         if (rescue) announceRescueKeyState();
     }
 
-    /** 首页顶部绿色提示条：每次进入首页出现，点一下去关于页给作者支持。 */
-    private LinearLayout buildSupportTip() {
+    /**
+     * 「支持作者」气泡：只在软件启动时从「九号仪控」标题处弹出一次，
+     * 点一下去关于页，2 秒后自己收回。
+     */
+    private View buildSupportTip() {
         LinearLayout tip = AppUi.row(this);
         tip.setGravity(Gravity.CENTER_VERTICAL);
         tip.setPadding(dp(14), dp(10), dp(10), dp(10));
         tip.setBackground(AppUi.shape(this, 0xFF1E8E4E, 0xFF2BB866, 14));
         tip.setClickable(true);
         tip.setFocusable(true);
-        tip.setVisibility(View.GONE);
         AppMotion.pressFeedback(tip);
 
-        TextView text = AppUi.text(this, "如果觉得好用 不妨给支持一下作者", 12.5f, 0xFFFFFFFF);
+        TextView text = AppUi.text(this, "如果觉得好用 不妨支持一下作者", 12.5f, 0xFFFFFFFF);
         text.setTypeface(AppUi.MEDIUM);
         tip.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
 
@@ -519,17 +520,48 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         arrow.setTypeface(AppUi.MEDIUM);
         tip.addView(arrow);
 
-        tip.setOnClickListener(view -> startActivity(new Intent(this, AboutActivity.class)));
+        tip.setOnClickListener(view -> {
+            dismissSupportTip();
+            startActivity(new Intent(this, AboutActivity.class));
+        });
         return tip;
     }
 
-    /** 每次切到首页（含回到前台）时把绿色提示条带入场动画显示出来。 */
+    /** 启动时调用一次：从标题栏下方弹出，2 秒后自动收回。 */
     private void showSupportTip() {
-        if (supportTipView == null || currentPage != 0) return;
-        supportTipView.setVisibility(View.VISIBLE);
-        supportTipView.setAlpha(0f);
-        supportTipView.setTranslationY(-dp(14));
-        supportTipView.animate().alpha(1f).translationY(0f).setDuration(220).start();
+        if (supportTipAnchor == null || isFinishing() || isDestroyed()) return;
+        if (supportTipWindow != null && supportTipWindow.isShowing()) return;
+
+        LinearLayout bubble = (LinearLayout) buildSupportTip();
+        bubble.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int width = Math.min(bubble.getMeasuredWidth(), getResources().getDisplayMetrics().widthPixels - dp(56));
+
+        PopupWindow window = new PopupWindow(bubble, width, -2, false);   // 不吃焦点，不影响其它交互
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+        window.setOutsideTouchable(true);
+        window.setElevation(dp(8));
+        window.setOnDismissListener(() -> {
+            if (supportTipWindow == window) supportTipWindow = null;
+        });
+        supportTipWindow = window;
+        window.showAsDropDown(supportTipAnchor, 0, dp(4));
+
+        bubble.setAlpha(0f);
+        bubble.setTranslationY(-dp(10));
+        bubble.animate().alpha(1f).translationY(0f).setDuration(180).start();
+        supportTipAnchor.postDelayed(this::dismissSupportTip, 2000L);
+    }
+
+    private void dismissSupportTip() {
+        final PopupWindow window = supportTipWindow;
+        if (window == null || !window.isShowing()) return;
+        View content = window.getContentView();
+        content.animate().alpha(0f).translationY(-dp(8)).setDuration(160)
+                .withEndAction(() -> {
+                    if (supportTipWindow == window) supportTipWindow = null;
+                    if (window.isShowing()) window.dismiss();
+                }).start();
     }
 
     /** 这条链路是不是属于当前这一页。 */
@@ -1699,6 +1731,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         subtitle.setPadding(0, dp(3), 0, 0);
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        supportTipAnchor = titles;
 
         UiIconView info = new UiIconView(this, "info", AppUi.MUTED);
         LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(26), dp(26));
@@ -4281,7 +4314,6 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         updateConnectionUi(client.isAuthenticated());
         refreshUpdateBadge();
         UpdateInstaller.resumePending(this);
-        showSupportTip();
     }
 
     /** 已下载固件没变化就不重建列表，避免每次回到首页把滚动位置顶回顶部。 */
