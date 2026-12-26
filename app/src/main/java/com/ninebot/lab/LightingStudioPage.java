@@ -340,9 +340,9 @@ final class LightingStudioPage {
         input.setLongClickable(false);
         input.setSingleLine(true);
         input.setHint("在此输入确认文字");
+        // 用普通文本类型，输入法才会按用户的默认语言（中文）弹出；密码类型会强制英文键盘
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setTypeface(AppUi.MONO);
         input.setCustomSelectionActionModeCallback(disabledActionMode());
         input.setCustomInsertionActionModeCallback(disabledActionMode());
