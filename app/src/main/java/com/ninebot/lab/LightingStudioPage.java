@@ -112,12 +112,6 @@ final class LightingStudioPage {
             body.addView(createRiskConfirmCard());
             return;
         }
-        body.addView(createPortNotice());
-        body.addView(AppUi.space(context, 10));
-        body.addView(createIntroCard());
-        body.addView(AppUi.space(context, 10));
-        body.addView(createCompatibilityCard());
-        body.addView(AppUi.space(context, 10));
 
         preview = new LightingPreviewView(context);
         // 车型卡
