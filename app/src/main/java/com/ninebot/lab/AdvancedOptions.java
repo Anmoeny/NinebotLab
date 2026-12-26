@@ -10,6 +10,7 @@ final class AdvancedOptions {
     private static final String KEY_TFT_SAFE = "tft_safe_mode_v1";
     private static final String KEY_PAIR_REUSE = "pair_key_reuse_v1";
     private static final String KEY_RESCUE_TUTORIAL = "rescue_tutorial_seen_v1";
+    private static final String KEY_LIGHTING_COMPAT = "lighting_compat_confirmed_v1";
 
     private AdvancedOptions() {
     }
@@ -64,5 +65,16 @@ final class AdvancedOptions {
     static void setRescueTutorialSeen(Context context, boolean seen) {
         if (context == null) return;
         prefs(context).edit().putBoolean(KEY_RESCUE_TUTORIAL, seen).apply();
+    }
+
+    /** 氛围灯工坊兼容性风险是否已经手动输入确认过。 */
+    static boolean lightingCompatConfirmed(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_LIGHTING_COMPAT, false);
+    }
+
+    static void setLightingCompatConfirmed(Context context, boolean confirmed) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_LIGHTING_COMPAT, confirmed).apply();
     }
 }
