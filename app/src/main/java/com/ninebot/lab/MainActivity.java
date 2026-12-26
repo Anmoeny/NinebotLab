@@ -1669,13 +1669,13 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         sponsor.setFocusable(true);
         sponsor.setPadding(0, 0, 0, dp(1));
         AppMotion.pressFeedback(sponsor);
-        TextView sponsorText = AppUi.text(this, "赞助一下", 11.5f, AppUi.ACCENT);
+        TextView sponsorText = AppUi.text(this, "赞助一下", 10.5f, AppUi.ACCENT);
         sponsorText.setTypeface(AppUi.MEDIUM);
         sponsorText.setSingleLine(true);
         sponsor.addView(sponsorText, new LinearLayout.LayoutParams(-2, -2));
         View sponsorLine = new View(this);
         sponsorLine.setBackgroundColor(AppUi.ACCENT);
-        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(46), dp(2));
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(40), dp(2));
         lineLp.topMargin = dp(2);
         sponsor.addView(sponsorLine, lineLp);
         sponsorText.post(() -> {
