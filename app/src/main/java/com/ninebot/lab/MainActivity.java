@@ -1662,6 +1662,26 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         titles.addView(subtitle);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        // 标题右侧的「赞助一下」：高亮文字 + 下划线，点一下进关于页看赞赏码
+        LinearLayout sponsor = AppUi.column(this);
+        sponsor.setGravity(Gravity.CENTER_HORIZONTAL);
+        sponsor.setClickable(true);
+        sponsor.setFocusable(true);
+        sponsor.setPadding(dp(8), dp(2), dp(8), dp(2));
+        AppMotion.pressFeedback(sponsor);
+        TextView sponsorText = AppUi.text(this, "赞助一下", 13f, AppUi.ACCENT);
+        sponsorText.setTypeface(AppUi.MEDIUM);
+        sponsor.addView(sponsorText);
+        View sponsorLine = new View(this);
+        sponsorLine.setBackgroundColor(AppUi.ACCENT);
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(-1, dp(2));
+        lineLp.topMargin = dp(3);
+        sponsor.addView(sponsorLine, lineLp);
+        sponsor.setOnClickListener(view -> startActivity(new Intent(this, AboutActivity.class)));
+        LinearLayout.LayoutParams sponsorLp = new LinearLayout.LayoutParams(-2, -2);
+        sponsorLp.setMargins(0, 0, dp(10), 0);
+        header.addView(sponsor, sponsorLp);
+
         UiIconView info = new UiIconView(this, "info", AppUi.MUTED);
         LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(26), dp(26));
         infoParams.setMargins(0, 0, dp(12), 0);
