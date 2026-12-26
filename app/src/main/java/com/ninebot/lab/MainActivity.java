@@ -1653,29 +1653,30 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         LinearLayout titles = AppUi.column(this);
         titles.setPadding(dp(10), 0, 0, 0);
+
+        // 标题行：九号仪控 + 同一行的「赞助一下」
+        LinearLayout titleRow = AppUi.row(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView wordmark = AppUi.text(this, "九号仪控", 16, AppUi.TEXT);
         wordmark.setTypeface(AppUi.MEDIUM);
         wordmark.setLetterSpacing(.04f);
-        titles.addView(wordmark);
-        TextView subtitle = AppUi.label(this, "BLE · IAP CONSOLE");
-        subtitle.setPadding(0, dp(3), 0, 0);
-        titles.addView(subtitle);
-        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        wordmark.setSingleLine(true);
+        titleRow.addView(wordmark, new LinearLayout.LayoutParams(-2, -2));
 
-        // 标题右侧的「赞助一下」：高亮文字 + 下划线，点一下进关于页看赞赏码
         LinearLayout sponsor = AppUi.column(this);
         sponsor.setClickable(true);
         sponsor.setFocusable(true);
-        sponsor.setPadding(0, dp(1), 0, dp(1));
+        sponsor.setPadding(0, 0, 0, dp(1));
         AppMotion.pressFeedback(sponsor);
-        TextView sponsorText = AppUi.text(this, "赞助一下", 12.5f, AppUi.ACCENT);
+        TextView sponsorText = AppUi.text(this, "赞助一下", 11.5f, AppUi.ACCENT);
         sponsorText.setTypeface(AppUi.MEDIUM);
+        sponsorText.setSingleLine(true);
         sponsor.addView(sponsorText, new LinearLayout.LayoutParams(-2, -2));
         View sponsorLine = new View(this);
         sponsorLine.setBackgroundColor(AppUi.ACCENT);
-        // 先用固定宽度占位（不能 MATCH_PARENT，否则会把左边标题挤扁），布局完成后再对齐到文字宽度
-        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(48), dp(2));
-        lineLp.topMargin = dp(3);
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(46), dp(2));
+        lineLp.topMargin = dp(2);
         sponsor.addView(sponsorLine, lineLp);
         sponsorText.post(() -> {
             int width = sponsorText.getWidth();
@@ -1686,8 +1687,15 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         });
         sponsor.setOnClickListener(view -> startActivity(new Intent(this, AboutActivity.class)));
         LinearLayout.LayoutParams sponsorLp = new LinearLayout.LayoutParams(-2, -2);
-        sponsorLp.setMargins(dp(4), 0, dp(12), 0);
-        header.addView(sponsor, sponsorLp);
+        sponsorLp.leftMargin = dp(10);
+        titleRow.addView(sponsor, sponsorLp);
+
+        titles.addView(titleRow, new LinearLayout.LayoutParams(-2, -2));
+
+        TextView subtitle = AppUi.label(this, "BLE · IAP CONSOLE");
+        subtitle.setPadding(0, dp(3), 0, 0);
+        titles.addView(subtitle);
+        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
 
         UiIconView info = new UiIconView(this, "info", AppUi.MUTED);
         LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(dp(26), dp(26));
