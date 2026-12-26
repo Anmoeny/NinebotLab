@@ -93,6 +93,15 @@ final class LightingStudioPage {
     /** 兼容性风险未手动确认时，只渲染说明与确认卡；确认后才展开工坊正文。 */
     private void renderBody() {
         body.removeAllViews();
+        values.clear();
+        swatches.clear();
+        preview = null;
+        modelTagView = null;
+        baseAssetView = null;
+        summaryView = null;
+        lastWrittenView = null;
+        probeView = null;
+        probeButton = null;
         body.addView(createPortNotice());
         body.addView(AppUi.space(context, 10));
         body.addView(createIntroCard());
@@ -741,6 +750,7 @@ final class LightingStudioPage {
     }
 
     private void refresh() {
+        if (modelTagView == null || summaryView == null || preview == null) return;  // 尚未通过风险确认，页面正文没构建
         config.sanitize();
         modelTagView.setText(spec.label() + (spec.verifiedOnVehicle ? " · 实车已测" : " · 未验证"));
         boolean hasBase = LightingFirmwareBuilder.hasBaseAsset(context, spec);
