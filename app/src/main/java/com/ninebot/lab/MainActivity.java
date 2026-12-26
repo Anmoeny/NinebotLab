@@ -527,7 +527,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         return tip;
     }
 
-    /** 启动时调用一次：从标题栏下方弹出，2 秒后自动收回。 */
+    /** 启动时调用一次：从标题栏下方弹出，5 秒后自动收回。 */
     private void showSupportTip() {
         if (supportTipAnchor == null || isFinishing() || isDestroyed()) return;
         if (supportTipWindow != null && supportTipWindow.isShowing()) return;
@@ -550,7 +550,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
         bubble.setAlpha(0f);
         bubble.setTranslationY(-dp(10));
         bubble.animate().alpha(1f).translationY(0f).setDuration(180).start();
-        supportTipAnchor.postDelayed(this::dismissSupportTip, 2000L);
+        supportTipAnchor.postDelayed(this::dismissSupportTip, 5000L);
     }
 
     private void dismissSupportTip() {
