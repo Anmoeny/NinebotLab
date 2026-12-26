@@ -1,10 +1,10 @@
 {
-  "version": "1.5.126",
-  "version_code": 135,
-  "tag": "v1.5.126",
-  "notes": "氛围灯工坊兼容性风险提示做进页面内（未确认前不展开正文，需手动输入「我已确认上述风险」，输入法默认中文、禁复制粘贴）；关于页顶部新增作者赞赏码；标题栏「九号仪控」右侧新增高亮下划线「赞助一下」直达关于页。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.126/NinebotLab-1.5.126-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.126-debug.apk",
-  "apk_name": "NinebotLab-1.5.126-debug.apk",
-  "apk_size": 4265678
+  "version": "1.5.127",
+  "version_code": 136,
+  "tag": "v1.5.127",
+  "notes": "修复氛围灯工坊通过风险确认后，正文顶部「移植声明 / 简介 / 兼容性提示」三张卡重复出现两次的问题。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.127/NinebotLab-1.5.127-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.127-debug.apk",
+  "apk_name": "NinebotLab-1.5.127-debug.apk",
+  "apk_size": 4221690
 }
