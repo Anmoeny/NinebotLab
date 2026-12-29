@@ -2,7 +2,6 @@ package com.ninebot.lab;
 
 import android.app.Activity;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -31,6 +30,7 @@ public class BleConsoleActivity extends Activity {
     private static final int MAX_LINES = 200;
     private static final int MAX_FRAME = 244;
     private static final int CMD_READ = 0x01;
+    private static final int CMD_WRITE = 0x02;
     private static final int CMD_READ_ACK = 0x04;
     private static final int CMD_WRITE_ACK = 0x05;
     /** 应答后的冷却时间，与刷写流程里 150 ms 的发包间隔保持同一量级。 */
@@ -39,19 +39,7 @@ public class BleConsoleActivity extends Activity {
 
     private static final int BOARD_DIS = 0x01;
 
-    /** 板号 + 面板短名（速查文档 5.1）。 */
-    private static final Object[][] BOARDS = {
-            {0x01, "0x01 仪表"},
-            {0x02, "0x02 电机"},
-            {0x04, "0x04 蓝牙"},
-            {0x09, "0x09 VCU"},
-            {0x05, "0x05 电池"},
-            {0x11, "0x11 灯光"},
-            {0x20, "0x20 充电"},
-            {0x23, "0x23 彩屏"},
-    };
-
-    /** 常用寄存器快捷项：{寄存器, 长度, 名称}。 */
+    /** 快捷寄存器：{寄存器, 读取字节数, 名称}。点一下只填寄存器与字节数，不发送。 */
     private static final Object[][] QUICK = {
             {0x26, 2, "车速"},
             {0xBD, 2, "功率"},
@@ -60,18 +48,17 @@ public class BleConsoleActivity extends Activity {
             {0x10, 14, "序列号"},
     };
 
-
-
     private final List<String> lines = new ArrayList<>();
     private final android.os.Handler handler =
             new android.os.Handler(android.os.Looper.getMainLooper());
-    private final List<TextView> boardChips = new ArrayList<>();
 
     private TextView statusView;
+    private EditText boardInput;
     private EditText registerInput;
-    private EditText lengthInput;
+    private EditText dataInput;
     private EditText hexInput;
     private TextView readButton;
+    private TextView writeButton;
     private TextView sendButton;
     private TextView encryptChip;
     private TextView rawChip;
@@ -79,7 +66,6 @@ public class BleConsoleActivity extends Activity {
     private TextView logView;
     private ScrollView logScroll;
 
-    private int board = BOARD_DIS;
     private boolean encryptedMode = true;
     private boolean withChecksum = true;
     private boolean busy;
@@ -113,7 +99,9 @@ public class BleConsoleActivity extends Activity {
 
         body.addView(createStatusLine());
         body.addView(AppUi.space(this, 12));
-        body.addView(createConsoleCard());
+        body.addView(createRegisterCard());
+        body.addView(AppUi.space(this, 12));
+        body.addView(createManualCard());
         body.addView(AppUi.space(this, 12));
         body.addView(createLogCard());
 
@@ -156,117 +144,112 @@ public class BleConsoleActivity extends Activity {
         return wrap;
     }
 
-    // ---------------------------------------------------------------- 调试台
+    // ---------------------------------------------------------------- 通用寄存器读写
 
-    private View createConsoleCard() {
+    private View createRegisterCard() {
         LinearLayout card = AppUi.card(this);
-        card.setPadding(dp(16), dp(14), dp(16), dp(16));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        LinearLayout head = AppUi.row(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = AppUi.text(this, "调试台", 15, AppUi.TEXT);
+        TextView title = AppUi.text(this, "高级 · 通用寄存器读写", 14, AppUi.ACCENT);
         title.setTypeface(AppUi.MEDIUM);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView manual = AppUi.chip(this, "报文手册", AppUi.ACCENT, 0x1FC9F451);
-        manual.setOnClickListener(view -> startActivityForResult(
-                new android.content.Intent(this, BleManualActivity.class), REQUEST_MANUAL));
-        head.addView(manual);
-        card.addView(head);
+        card.addView(title);
 
-        LinearLayout body = AppUi.column(this);
-        body.setPadding(0, dp(14), 0, 0);
-
-        TextView moduleLabel = AppUi.text(this, "模块", 11, AppUi.DIM);
-        moduleLabel.setTypeface(AppUi.MEDIUM);
-        moduleLabel.setLetterSpacing(.04f);
-        body.addView(moduleLabel);
-        body.addView(createBoardRow());
+        TextView hint = AppUi.text(this,
+                "板号 / 寄存器十六进制；读取时数据填字节数（默认 02）；写入时数据填 hex 字节",
+                11.5f, AppUi.MUTED);
+        hint.setLineSpacing(dp(4), 1f);
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
+        hintParams.topMargin = dp(7);
+        card.addView(hint, hintParams);
 
         LinearLayout inputs = AppUi.row(this);
         LinearLayout.LayoutParams inputsParams = new LinearLayout.LayoutParams(-1, -2);
-        inputsParams.topMargin = dp(12);
+        inputsParams.topMargin = dp(14);
 
-        LinearLayout left = AppUi.column(this);
-        TextView registerLabel = AppUi.text(this, "寄存器", 11, AppUi.DIM);
-        registerLabel.setTypeface(AppUi.MEDIUM);
-        registerLabel.setLetterSpacing(.04f);
-        left.addView(registerLabel);
-        registerInput = monoField("0x3d");
-        LinearLayout.LayoutParams registerParams = new LinearLayout.LayoutParams(-1, dp(46));
-        registerParams.topMargin = dp(6);
-        left.addView(registerInput, registerParams);
-        inputs.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+        boardInput = registerField("01", "板");
+        inputs.addView(boardInput, new LinearLayout.LayoutParams(0, dp(52), 0.85f));
 
-        LinearLayout right = AppUi.column(this);
-        TextView lengthLabel = AppUi.text(this, "长度", 11, AppUi.DIM);
-        lengthLabel.setTypeface(AppUi.MEDIUM);
-        lengthLabel.setLetterSpacing(.04f);
-        right.addView(lengthLabel);
-        lengthInput = monoField("2");
-        LinearLayout.LayoutParams lengthParams = new LinearLayout.LayoutParams(-1, dp(46));
-        lengthParams.topMargin = dp(6);
-        right.addView(lengthInput, lengthParams);
-        LinearLayout.LayoutParams rightParams = new LinearLayout.LayoutParams(0, -2, 0.42f);
-        rightParams.leftMargin = dp(10);
-        inputs.addView(right, rightParams);
-        body.addView(inputs, inputsParams);
+        registerInput = registerField("", "A");
+        LinearLayout.LayoutParams registerParams = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        registerParams.leftMargin = dp(10);
+        inputs.addView(registerInput, registerParams);
 
-        body.addView(createQuickRow());
-        body.addView(createReadButton());
-        body.addView(createDashedDivider());
-        body.addView(createManualSendSection());
-        card.addView(body);
+        dataInput = registerField("02", "数据");
+        LinearLayout.LayoutParams dataParams = new LinearLayout.LayoutParams(0, dp(52), 0.9f);
+        dataParams.leftMargin = dp(10);
+        inputs.addView(dataInput, dataParams);
+
+        card.addView(inputs, inputsParams);
+
+        LinearLayout actions = AppUi.row(this);
+        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
+        actionParams.topMargin = dp(12);
+
+        readButton = AppUi.button(this, "读寄存器", false);
+        readButton.setOnClickListener(view -> readRegister());
+        actions.addView(readButton, new LinearLayout.LayoutParams(0, dp(48), 1f));
+
+        writeButton = AppUi.button(this, "写寄存器", true);
+        writeButton.setOnClickListener(view -> writeRegister());
+        LinearLayout.LayoutParams writeParams = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        writeParams.leftMargin = dp(12);
+        actions.addView(writeButton, writeParams);
+
+        card.addView(createQuickRow());
+        card.addView(actions, actionParams);
         return card;
     }
 
-    private EditText monoField(String initial) {
-        EditText field = new EditText(this);
-        AppUi.input(field);
-        field.setText(initial);
-        field.setTypeface(Typeface.MONOSPACE);
-        field.setTextSize(15);
-        field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        return field;
-    }
-
-    private View createBoardRow() {
+    /** 快捷填写：点一下把寄存器号和读取字节数填进上面两个格子。 */
+    private View createQuickRow() {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
-        LinearLayout row = AppUi.row(this);
-        row.setPadding(0, dp(8), 0, 0);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(-1, -2);
+        scrollParams.topMargin = dp(12);
 
-        boardChips.clear();
-        for (Object[] entry : BOARDS) {
-            TextView chip = boardChip((String) entry[1], (Integer) entry[0]);
-            boardChips.add(chip);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(44));
-            if (row.getChildCount() > 0) params.leftMargin = dp(8);
+        LinearLayout row = AppUi.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        for (Object[] item : QUICK) {
+            final int register = (Integer) item[0];
+            final int length = (Integer) item[1];
+            String name = (String) item[2];
+            TextView chip = AppUi.text(this,
+                    String.format(Locale.US, "%s %02X", name, register), 11.5f, AppUi.MUTED);
+            chip.setTypeface(AppUi.MEDIUM);
+            chip.setGravity(Gravity.CENTER);
+            chip.setIncludeFontPadding(false);
+            chip.setPadding(dp(11), dp(6), dp(11), dp(6));
+            chip.setBackground(AppUi.shape(this, AppUi.SURFACE_ALT, AppUi.BORDER, 10));
+            chip.setOnClickListener(view -> {
+                if (registerInput != null) {
+                    registerInput.setText(String.format(Locale.US, "%02x", register));
+                }
+                if (dataInput != null) dataInput.setText(String.valueOf(length));
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            if (row.getChildCount() > 0) params.leftMargin = dp(7);
             row.addView(chip, params);
         }
         scroll.addView(row);
+        scroll.setLayoutParams(scrollParams);
         return scroll;
     }
 
-    private TextView boardChip(String label, int boardId) {
-        TextView chip = AppUi.text(this, label, 12.5f, AppUi.TEXT);
-        chip.setTypeface(AppUi.MEDIUM);
-        chip.setGravity(Gravity.CENTER);
-        chip.setIncludeFontPadding(false);
-        chip.setPadding(dp(14), 0, dp(14), 0);
-        chip.setOnClickListener(view -> {
-            board = boardId;
-            paintBoardChips();
-        });
-        return chip;
-    }
-
-    private void paintBoardChips() {
-        for (int index = 0; index < boardChips.size() && index < BOARDS.length; index++) {
-            paintChip(boardChips.get(index), (Integer) BOARDS[index][0] == board);
-        }
+    /** 通用输入框：占一格，hint 标用途，值填十六进制。 */
+    private EditText registerField(String initial, String hint) {
+        EditText field = new EditText(this);
+        AppUi.input(field);
+        field.setBackground(AppUi.shape(this, AppUi.SURFACE_ALT, AppUi.BORDER, 14));
+        field.setText(initial);
+        field.setHint(hint);
+        field.setHintTextColor(0xFF9AA2AF);
+        field.setTextSize(16);
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setSingleLine(true);
+        field.setIncludeFontPadding(false);
+        field.setPadding(dp(14), 0, dp(10), 0);
+        return field;
     }
 
     private void paintChip(TextView chip, boolean selected) {
@@ -278,80 +261,25 @@ public class BleConsoleActivity extends Activity {
                 12));
     }
 
-    private View createQuickRow() {
-        LinearLayout wrap = AppUi.column(this);
-        LinearLayout.LayoutParams wrapParams = new LinearLayout.LayoutParams(-1, -2);
-        wrapParams.topMargin = dp(12);
+    private View createManualCard() {
+        LinearLayout card = AppUi.card(this);
+        card.setPadding(dp(16), dp(14), dp(16), dp(16));
 
-        TextView label = AppUi.text(this, "快捷", 11, AppUi.DIM);
-        label.setTypeface(AppUi.MEDIUM);
-        label.setLetterSpacing(.04f);
-        wrap.addView(label);
+        LinearLayout head = AppUi.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = AppUi.text(this, "手工发帧（明文 hex）", 13, AppUi.TEXT);
+        title.setTypeface(AppUi.MEDIUM);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView manual = AppUi.chip(this, "报文手册", AppUi.ACCENT, 0x1FC9F451);
+        manual.setOnClickListener(view -> startActivityForResult(
+                new android.content.Intent(this, BleManualActivity.class), REQUEST_MANUAL));
+        head.addView(manual);
+        card.addView(head);
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout row = AppUi.row(this);
-        row.setPadding(0, dp(8), 0, 0);
-        for (Object[] item : QUICK) {
-            final int register = (Integer) item[0];
-            final int length = (Integer) item[1];
-            String name = (String) item[2];
-            TextView chip = AppUi.text(this,
-                    String.format(Locale.US, "%s %02X", name, register), 12, AppUi.DIM);
-            chip.setTypeface(AppUi.MEDIUM);
-            chip.setGravity(Gravity.CENTER);
-            chip.setIncludeFontPadding(false);
-            chip.setPadding(dp(12), dp(7), dp(12), dp(7));
-            chip.setBackground(AppUi.shape(this, AppUi.SURFACE_ALT, AppUi.BORDER, 10));
-            chip.setOnClickListener(view -> {
-                registerInput.setText(String.format(Locale.US, "0x%02x", register));
-                lengthInput.setText(String.valueOf(length));
-            });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-            if (row.getChildCount() > 0) params.leftMargin = dp(8);
-            row.addView(chip, params);
-        }
-        scroll.addView(row);
-        wrap.addView(scroll);
-        wrap.setLayoutParams(wrapParams);
-        return wrap;
-    }
-
-    private View createReadButton() {
-        readButton = AppUi.button(this, "读取寄存器", false);
-        readButton.setOnClickListener(view -> readRegister());
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(48));
-        params.topMargin = dp(14);
-        readButton.setLayoutParams(params);
-        return readButton;
-    }
-
-    private View createDashedDivider() {
-        View line = new View(this);
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setShape(GradientDrawable.LINE);
-        drawable.setStroke(dp(1), AppUi.BORDER, dp(5), dp(5));
-        line.setBackground(drawable);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(1));
-        params.topMargin = dp(16);
-        params.bottomMargin = dp(4);
-        line.setLayoutParams(params);
-        return line;
-    }
-
-    private View createManualSendSection() {
         LinearLayout section = AppUi.column(this);
-
-        LinearLayout labelRow = AppUi.row(this);
-        labelRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView label = AppUi.text(this, "手工发帧（明文 hex）", 11, AppUi.DIM);
-        label.setTypeface(AppUi.MEDIUM);
-        label.setLetterSpacing(.04f);
-        labelRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
-        labelRow.addView(AppUi.mono(this, "优先于上方寄存器", 10, AppUi.DIM));
-        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-1, -2);
-        labelParams.topMargin = dp(12);
-        section.addView(labelRow, labelParams);
+        LinearLayout.LayoutParams sectionParams = new LinearLayout.LayoutParams(-1, -2);
+        sectionParams.topMargin = dp(12);
+        card.addView(section, sectionParams);
 
         hexInput = new EditText(this);
         hexInput.setHint("5A A5 01 3E 01 01 BD 02");
@@ -359,9 +287,7 @@ public class BleConsoleActivity extends Activity {
         hexInput.setTypeface(Typeface.MONOSPACE);
         hexInput.setTextSize(13.5f);
         hexInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
-        inputParams.topMargin = dp(8);
-        section.addView(hexInput, inputParams);
+        section.addView(hexInput, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout modeRow = AppUi.row(this);
         modeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -388,7 +314,7 @@ public class BleConsoleActivity extends Activity {
         LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(-1, dp(50));
         sendParams.topMargin = dp(12);
         section.addView(sendButton, sendParams);
-        return section;
+        return card;
     }
 
     private TextView modeChip(String label) {
@@ -440,31 +366,87 @@ public class BleConsoleActivity extends Activity {
             statusView.setTextColor(linked ? AppUi.MUTED : AppUi.DIM);
         }
         if (readButton != null) readButton.setEnabled(linked && !busy);
+        if (writeButton != null) writeButton.setEnabled(linked && !busy);
         if (sendButton != null) sendButton.setEnabled(linked && !busy);
     }
 
     // ---------------------------------------------------------------- 发送
+
+    /** 三个输入框取板号；留空按 DIS 0x01。 */
+    private int readBoard() {
+        String raw = boardInput == null || boardInput.getText() == null
+                ? "" : boardInput.getText().toString();
+        if (raw.trim().isEmpty()) return BOARD_DIS;
+        return parseHexByte(raw);
+    }
+
+    private String registerText() {
+        return registerInput == null || registerInput.getText() == null
+                ? "" : registerInput.getText().toString();
+    }
+
+    private String dataText() {
+        return dataInput == null || dataInput.getText() == null
+                ? "" : dataInput.getText().toString();
+    }
 
     private void readRegister() {
         if (busy) {
             append("· 上一帧还在等应答");
             return;
         }
-        int register = parseHexByte(registerInput == null || registerInput.getText() == null
-                ? "" : registerInput.getText().toString());
+        int target = readBoard();
+        if (target < 0) {
+            append("✗ 板号需为 01–FF 的十六进制，例如 01");
+            return;
+        }
+        int register = parseHexByte(registerText());
         if (register < 0) {
             append("✗ 寄存器需为 0x00–0xFF 的十六进制，例如 0x3d");
             return;
         }
-        int length = parseDecimal(lengthInput == null || lengthInput.getText() == null
-                ? "" : lengthInput.getText().toString());
+        String rawData = dataText().trim();
+        int length = rawData.isEmpty() ? 2 : parseDecimal(rawData);
         if (length < 1 || length > 16) {
-            append("✗ 长度填 1–16（要读的字节数）");
+            append("✗ 读的时候数据填字节数 1–16（默认 02）");
             return;
         }
-        byte[] frame = VehicleBleClient.debugFrame(board, CMD_READ, register, new byte[]{(byte) length});
+        byte[] frame = VehicleBleClient.debugFrame(target, CMD_READ, register, new byte[]{(byte) length});
         dispatch(frame, true, String.format(Locale.US,
-                "READ 板%02X · 寄存器%02X · %dB", board, register, length));
+                "READ 板%02X · 寄存器%02X · %dB", target, register, length));
+    }
+
+    private void writeRegister() {
+        if (busy) {
+            append("· 上一帧还在等应答");
+            return;
+        }
+        int target = readBoard();
+        if (target < 0) {
+            append("✗ 板号需为 01–FF 的十六进制，例如 01");
+            return;
+        }
+        int register = parseHexByte(registerText());
+        if (register < 0) {
+            append("✗ 寄存器需为 0x00–0xFF 的十六进制，例如 0x3d");
+            return;
+        }
+        byte[] payload = parseHex(dataText());
+        if (payload == null) {
+            append("✗ 写入数据需为 hex 字节，例如 19 00（只允许 0-9 A-F，长度为偶数）");
+            return;
+        }
+        if (payload.length == 0) {
+            append("✗ 写的时候数据不能空，至少一个字节");
+            return;
+        }
+        if (payload.length > 16) {
+            append("✗ 写入数据最多 16 字节");
+            return;
+        }
+        byte[] frame = VehicleBleClient.debugFrame(target, CMD_WRITE, register, payload);
+        dispatch(frame, true, String.format(Locale.US,
+                "WRITE 板%02X · 寄存器%02X · %dB", target, register, payload.length));
     }
 
     private void sendManual() {
@@ -661,20 +643,13 @@ public class BleConsoleActivity extends Activity {
         byte[] parsed = parseHex(frame);
         if (parsed != null && parsed.length > 4) {
             int target = parsed[4] & 0xFF;
-            for (Object[] entry : BOARDS) {
-                if ((Integer) entry[0] == target) {
-                    board = target;
-                    paintBoardChips();
-                    break;
-                }
-            }
+            if (boardInput != null) boardInput.setText(String.format(Locale.US, "%02x", target));
         }
         append("已填入手册报文：" + frame);
     }
 
     @Override protected void onResume() {
         super.onResume();
-        paintBoardChips();
         paintModeChips();
         refreshStatus();
     }

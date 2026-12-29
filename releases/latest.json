@@ -1,10 +1,10 @@
 {
-  "version": "1.5.127",
-  "version_code": 136,
-  "tag": "v1.5.127",
-  "notes": "修复氛围灯工坊通过风险确认后，正文顶部「移植声明 / 简介 / 兼容性提示」三张卡重复出现两次的问题。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.127/NinebotLab-1.5.127-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.127-debug.apk",
-  "apk_name": "NinebotLab-1.5.127-debug.apk",
-  "apk_size": 4221690
+  "version": "1.5.128",
+  "version_code": 137,
+  "tag": "v1.5.128",
+  "notes": "BLE 调试台改版：寄存器读写收敛成一张「高级 · 通用寄存器读写」卡（板号 / 寄存器 / 数据三格 + 读 / 写两个按钮），新增写寄存器、快捷填写 chips，补上板 0x02 的 0x55 释义。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.128/NinebotLab-1.5.128-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.128-debug.apk",
+  "apk_name": "NinebotLab-1.5.128-debug.apk",
+  "apk_size": 4248295
 }
