@@ -17,7 +17,7 @@ run() {
   echo
 }
 
-echo "== 1/4 加解密往返（NinebotTea + NinebotEncryption2）=="
+echo "== 1/5 加解密往返（NinebotTea + NinebotEncryption2）=="
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -nowarn -d "$OUT" \
   app/src/main/java/com/ninebot/lab/NinebotTea.java \
   app/src/main/java/com/ninebot/lab/NinebotEncryption2.java \
@@ -25,7 +25,7 @@ echo "== 1/4 加解密往返（NinebotTea + NinebotEncryption2）=="
 "$JAVA_HOME/bin/java" -cp "$OUT" com.ninebot.lab.SmokeTest || FAIL=1
 
 echo
-echo "== 2/4 灯效工坊端到端（真实底包 buildFromBase → readConfig → 幂等）=="
+echo "== 2/5 灯效工坊端到端（真实底包 buildFromBase → readConfig → 幂等）=="
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -nowarn -cp "$ANDROID_JAR" -d "$OUT" \
   app/src/main/java/com/ninebot/lab/NinebotTea.java \
   app/src/main/java/com/ninebot/lab/LightingStudioConfig.java \
@@ -34,7 +34,7 @@ echo "== 2/4 灯效工坊端到端（真实底包 buildFromBase → readConfig �
 "$JAVA_HOME/bin/java" -cp "$OUT:$ANDROID_JAR" com.ninebot.lab.LightingTest || FAIL=1
 
 echo
-echo "== 3/4 协议帧健壮性（畸形包不得崩溃）=="
+echo "== 3/5 协议帧健壮性（畸形包不得崩溃）=="
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -nowarn -cp "$ANDROID_JAR" -d "$OUT" \
   app/src/main/java/com/ninebot/lab/DisplayCapProtocol.java \
   app/src/main/java/com/ninebot/lab/PBreathProtocol.java \
@@ -45,12 +45,20 @@ echo "== 3/4 协议帧健壮性（畸形包不得崩溃）=="
 "$JAVA_HOME/bin/java" -cp "$OUT:$ANDROID_JAR" com.ninebot.lab.ProtocolTest || FAIL=1
 
 echo
-echo "== 4/4 手填密钥解析（Hex / base64 收紧）=="
+echo "== 4/5 手填密钥解析（Hex / base64 收紧）=="
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -nowarn -cp "$ANDROID_JAR" -d "$OUT" \
   app/src/main/java/com/ninebot/lab/PairKeyText.java \
   app/src/main/java/com/ninebot/lab/PairKeyStore.java \
   test/com/ninebot/lab/PairKeyTextTest.java || FAIL=1
 "$JAVA_HOME/bin/java" -cp "$OUT:$ANDROID_JAR" com.ninebot.lab.PairKeyTextTest || FAIL=1
+
+echo
+echo "== 5/5 固件头 0x10 CRC 校验（真实底包通过 / 篡改拒绝 / TFT 采样 CRC）=="
+"$JAVA_HOME/bin/javac" -encoding UTF-8 -nowarn -cp "$ANDROID_JAR" -d "$OUT" \
+  app/src/main/java/com/ninebot/lab/NinebotTea.java \
+  app/src/main/java/com/ninebot/lab/FirmwareHeaderCrc.java \
+  test/com/ninebot/lab/FirmwareHeaderCrcTest.java || FAIL=1
+"$JAVA_HOME/bin/java" -cp "$OUT:$ANDROID_JAR" com.ninebot.lab.FirmwareHeaderCrcTest || FAIL=1
 
 rm -rf "$OUT"
 echo

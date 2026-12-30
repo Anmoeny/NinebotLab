@@ -1,10 +1,10 @@
 {
-  "version": "1.5.129",
-  "version_code": 138,
-  "tag": "v1.5.129",
-  "notes": "氛围灯工坊：F2z 110 Max、MZ MIX 25 两款底包完成实车验证，列表与文件名不再标「未验证 / 未测试慎用」；顶部警示文案改为按实测名单自动生成。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.129/NinebotLab-1.5.129-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.129-debug.apk",
-  "apk_name": "NinebotLab-1.5.129-debug.apk",
-  "apk_size": 4221702
+  "version": "1.5.130",
+  "version_code": 139,
+  "tag": "v1.5.130",
+  "notes": "载入固件时新增固件头 0x10 CRC 校验：DIS 按 payload 整段 CRC32、TFT 按 4KB 采样 CRC32；通过时卡片显示「头部 CRC 0x… 通过」，不通过时标红并弹窗提示刷入会被设备拒绝。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.130/NinebotLab-1.5.130-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.130-debug.apk",
+  "apk_name": "NinebotLab-1.5.130-debug.apk",
+  "apk_size": 4223946
 }

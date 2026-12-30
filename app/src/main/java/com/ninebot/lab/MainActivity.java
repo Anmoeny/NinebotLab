@@ -139,16 +139,20 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
     private byte[] disFirmware;
     private String disFileName;
     private String disFirmwareSha;
+    private FirmwareHeaderCrc.Result disHeaderCrc;
     private byte[] tftFirmware;
     private String tftFileName;
     private String tftFirmwareSha;
+    private FirmwareHeaderCrc.Result tftHeaderCrc;
 
     private byte[] rescueDisFirmware;
     private String rescueDisFileName;
     private String rescueDisFirmwareSha;
+    private FirmwareHeaderCrc.Result rescueDisHeaderCrc;
     private byte[] rescueTftFirmware;
     private String rescueTftFileName;
     private String rescueTftFirmwareSha;
+    private FirmwareHeaderCrc.Result rescueTftHeaderCrc;
 
     private byte[] pendingWifiFirmware;
     private String pendingWifiFileName;
@@ -1558,7 +1562,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         rescueFileMetaView = AppUi.mono(this, "—", 10, AppUi.DIM);
         rescueFileMetaView.setPadding(0, dp(5), 0, 0);
-        rescueFileMetaView.setMaxLines(2);
+        rescueFileMetaView.setMaxLines(3);
         card.addView(rescueFileMetaView);
 
         card.addView(AppUi.space(this, 14));
@@ -1637,8 +1641,12 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
             rescueFileMetaView.setText((tft ? "TFT 0x23" : "DIS 0x01")
                     + " · 救砖独立槽位，尚未选择固件");
         } else {
-            rescueFileMetaView.setText((tft ? "TFT 0x23 · " : "DIS 0x01 · ")
-                    + sizeLabel(firmware.length) + "\nSHA " + shortSha(sha));
+            FirmwareHeaderCrc.Result header = tft ? rescueTftHeaderCrc : rescueDisHeaderCrc;
+            String meta = (tft ? "TFT 0x23 · " : "DIS 0x01 · ")
+                    + sizeLabel(firmware.length) + "\nSHA " + shortSha(sha);
+            if (header != null) meta += "\n" + header.metaLine();
+            rescueFileMetaView.setText(meta);
+            rescueFileMetaView.setTextColor(header != null && !header.valid ? AppUi.ERROR : AppUi.DIM);
         }
     }
 
@@ -2227,8 +2235,9 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 byte[] bytes = readAllFile(file);
                 if (bytes.length == 0) throw new IOException("文件为空");
                 String sha = sha256(bytes);
+                FirmwareHeaderCrc.Result header = FirmwareHeaderCrc.check(bytes);
                 runOnUiThread(() -> {
-                    applyFirmware(tft, rescue, file.getName(), bytes, sha);
+                    applyFirmware(tft, rescue, file.getName(), bytes, sha, header);
                     renderDownloaded();
                     renderDownloadedInto(rescueDownloadedHost, true);
                 });
@@ -2268,7 +2277,7 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
 
         TextView meta = AppUi.mono(this, "—", 10, AppUi.DIM);
         meta.setPadding(0, dp(5), 0, 0);
-        meta.setMaxLines(2);
+        meta.setMaxLines(3);
         card.addView(meta);
 
         card.addView(AppUi.space(this, 14));
@@ -3429,48 +3438,83 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 byte[] bytes = readAll(uri);
                 if (bytes.length == 0) throw new IOException("文件为空");
                 String sha = sha256(bytes);
-                runOnUiThread(() -> applyFirmware(tft, rescue, label, bytes, sha));
+                FirmwareHeaderCrc.Result header = FirmwareHeaderCrc.check(bytes);
+                runOnUiThread(() -> applyFirmware(tft, rescue, label, bytes, sha, header));
             } catch (Exception error) {
                 runOnUiThread(() -> status("固件读取失败：" + safeMessage(error)));
             }
         }, "firmware-reader").start();
     }
 
-    private void applyFirmware(boolean tft, boolean rescue, String name, byte[] bytes, String sha) {
+    private void applyFirmware(boolean tft, boolean rescue, String name, byte[] bytes, String sha,
+                               FirmwareHeaderCrc.Result header) {
         if (rescue) {
             if (tft) {
                 rescueTftFirmware = bytes;
                 rescueTftFileName = name;
                 rescueTftFirmwareSha = sha;
+                rescueTftHeaderCrc = header;
             } else {
                 rescueDisFirmware = bytes;
                 rescueDisFileName = name;
                 rescueDisFirmwareSha = sha;
+                rescueDisHeaderCrc = header;
             }
             log("\n[FILE] RESCUE " + (tft ? "TFT" : "DIS") + " " + name
-                    + "\nsize=" + bytes.length + "\nsha256=" + sha);
+                    + "\nsize=" + bytes.length + "\nsha256=" + sha
+                    + "\nheaderCrc=" + (header == null ? "-" : header.detail()));
             updateRescueFileCard();
-            status("救砖 " + (tft ? "TFT" : "DIS") + " 固件已就绪 · 点「开始救砖」写入");
+            if (header != null && !header.valid) {
+                status("⚠ 救砖 " + (tft ? "TFT" : "DIS") + " 固件头 0x10 CRC 不合法 · 设备会拒绝");
+                showFirmwareHeaderCrcWarning(header);
+            } else {
+                status("救砖 " + (tft ? "TFT" : "DIS") + " 固件已就绪 · 点「开始救砖」写入");
+            }
             return;
         }
         if (tft) {
             tftFirmware = bytes;
             tftFileName = name;
             tftFirmwareSha = sha;
+            tftHeaderCrc = header;
             tftFileNameView.setText(name);
-            tftFileMetaView.setText(sizeLabel(bytes.length) + "\nSHA " + shortSha(sha));
+            tftFileMetaView.setText(firmwareMetaText(bytes, sha, header));
+            tftFileMetaView.setTextColor(header != null && !header.valid ? AppUi.ERROR : AppUi.DIM);
         } else {
             disFirmware = bytes;
             disFileName = name;
             disFirmwareSha = sha;
+            disHeaderCrc = header;
             disFileNameView.setText(name);
-            disFileMetaView.setText(sizeLabel(bytes.length) + "\nSHA " + shortSha(sha));
+            disFileMetaView.setText(firmwareMetaText(bytes, sha, header));
+            disFileMetaView.setTextColor(header != null && !header.valid ? AppUi.ERROR : AppUi.DIM);
         }
         log("\n[FILE] " + (tft ? "TFT" : "DIS") + " " + name
-                + "\nsize=" + bytes.length + "\nsha256=" + sha);
-        status((tft ? "TFT" : "DIS") + " 固件已就绪 · 可写入");
+                + "\nsize=" + bytes.length + "\nsha256=" + sha
+                + "\nheaderCrc=" + (header == null ? "-" : header.detail()));
+        if (header != null && !header.valid) {
+            status("⚠ 头部 0x10 CRC 不合法 · 设备会拒绝该固件");
+            showFirmwareHeaderCrcWarning(header);
+        } else {
+            status((tft ? "TFT" : "DIS") + " 固件已就绪 · 可写入");
+        }
         updateRescueFileCard();
         updateConnectionUi(client.isAuthenticated());
+    }
+
+    /** 文件卡片里大小 / SHA / 头部 CRC 三行。 */
+    private static String firmwareMetaText(byte[] bytes, String sha, FirmwareHeaderCrc.Result header) {
+        String text = sizeLabel(bytes.length) + "\nSHA " + shortSha(sha);
+        return header == null ? text : text + "\n" + header.metaLine();
+    }
+
+    private void showFirmwareHeaderCrcWarning(FirmwareHeaderCrc.Result header) {
+        new AppDialog.Builder(this)
+                .setTitle("固件头 CRC 不合法")
+                .setMessage(header.detail()
+                        + "\n\n已照常载入到写入槽，但刷入时会被设备拒绝，建议换一份完整固件。")
+                .setPositiveButton("知道了", null)
+                .show();
     }
 
     private void confirmFirmwareOta(boolean tft) {
@@ -3811,7 +3855,8 @@ public final class MainActivity extends Activity implements VehicleBleClient.Lis
                 byte[] bytes = readAllFile(file);
                 if (bytes.length == 0) throw new IOException("备份文件为空");
                 String sha = sha256(bytes);
-                runOnUiThread(() -> applyFirmware(tft, rescue, name, bytes, sha));
+                FirmwareHeaderCrc.Result header = FirmwareHeaderCrc.check(bytes);
+                runOnUiThread(() -> applyFirmware(tft, rescue, name, bytes, sha, header));
             } catch (Exception error) {
                 runOnUiThread(() -> status("读取备份失败：" + safeMessage(error)));
             }
