@@ -94,7 +94,7 @@ final class LightingFirmwareBuilder {
             "ED78845F880E31B9C12B8EA8335D4D109FA57537825DE490AD9C124FB31F0C26",
             "RAW D3X2FCT",
             new int[][]{{0x2CF99, 0xDD, 0xE0}},
-            false);
+            true);
 
     static final ModelSpec SPEC_CZ90 = new ModelSpec(
             "CZ90", "Cz90", "CZ90_DIS1323", "DIS v1323", "RAW CzMIXVCU",
@@ -114,7 +114,7 @@ final class LightingFirmwareBuilder {
             "RAW MZPROVC1",
             new int[][]{{0x27A19, 0xDD, 0xE0}, {0x27A84, 0xA8, 0x3C}, {0x27A85, 0xBF, 0x46},
                     {0x27A86, 0x3C, 0x00}, {0x27A87, 0x46, 0xBF}},
-            false);
+            true);
 
     static final ModelSpec SPEC_MMAX2_110P = new ModelSpec(
             "MMAX2_110P", "Mmax2 110P", "MMAX2_110P_DIS641", "DIS v6.4.1", "RAW D2X2FCT",

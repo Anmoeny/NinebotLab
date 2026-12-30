@@ -405,11 +405,23 @@ final class LightingStudioPage {
         desc.setLineSpacing(dp(3), 1f);
         card.addView(desc);
 
-        TextView warn = AppUi.text(context, "⚠ 仅 F2Z 110/90 经过实车验证；其余车型的底包只做过离线仿真，刷写前请确认车型与仪表 RGB 灯条，并留好原厂恢复包。", 11, 0xFFFF7A7A);
+        TextView warn = AppUi.text(context, "⚠ 已实车验证：" + verifiedModelsText()
+                + "；其余车型的底包只做过离线仿真，刷写前请确认车型与仪表 RGB 灯条，并留好原厂恢复包。", 11, 0xFFFF7A7A);
         warn.setPadding(0, dp(8), 0, 0);
         warn.setLineSpacing(dp(3), 1f);
         card.addView(warn);
         return card;
+    }
+
+    /** 已实车验证的车型名单，从 ModelSpec.verifiedOnVehicle 现算，避免文案写死。 */
+    private static String verifiedModelsText() {
+        StringBuilder sb = new StringBuilder();
+        for (LightingFirmwareBuilder.ModelSpec spec : LightingFirmwareBuilder.SPECS) {
+            if (!spec.verifiedOnVehicle) continue;
+            if (sb.length() > 0) sb.append("、");
+            sb.append(spec.displayName);
+        }
+        return sb.length() == 0 ? "暂无" : sb.toString();
     }
 
     private View createZoneCard(String titleText, String key) {
