@@ -4,6 +4,12 @@
 
 > 发版规则：**每次代码改动都要提版本号**，`versionName` 尾数 + 9 = `versionCode`（1.5.73 → 82、1.5.80 → 89、1.5.81 → 90），同时在本文件顶部加一条记录、同步 `releases/latest.json`。同一个版本号不复用。
 
+## 1.5.131 · versionCode 140
+
+- 修复「原厂固件（网络收集）」列表刷新不到新上传固件：请求统一带了 `Accept: application/json`，GitHub 目录页和 commits.atom 会改回 react-app 的 JSON，实时目录索引与提交号解析全部落空，只能沿用旧缓存
+  - 请求头改回 `Accept: */*`（目录页恢复 HTML、atom 恢复 XML）
+  - 目录页解析兼容直接返回 JSON payload 的情况；提交号解析兼容 `oid` 字段
+
 ## 1.5.130 · versionCode 139
 
 - 载入固件时新增固件头 0x10 CRC 校验（文件选择 / 本地固件 / 刷写记录备份 / 救砖四条入口都走）

@@ -1,10 +1,10 @@
 {
-  "version": "1.5.130",
-  "version_code": 139,
-  "tag": "v1.5.130",
-  "notes": "载入固件时新增固件头 0x10 CRC 校验：DIS 按 payload 整段 CRC32、TFT 按 4KB 采样 CRC32；通过时卡片显示「头部 CRC 0x… 通过」，不通过时标红并弹窗提示刷入会被设备拒绝。",
-  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.130/NinebotLab-1.5.130-debug.apk",
-  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.130-debug.apk",
-  "apk_name": "NinebotLab-1.5.130-debug.apk",
-  "apk_size": 4223946
+  "version": "1.5.131",
+  "version_code": 140,
+  "tag": "v1.5.131",
+  "notes": "修复「原厂固件（网络收集）」列表一直显示旧缓存、刷不出新上传固件：请求头 Accept: application/json 让 GitHub 目录页 / commits.atom 返回了 JSON，实时目录索引与提交号解析全部落空；改回 */* 并兼容 JSON 回包。",
+  "apk_url": "https://github.com/Anmoeny/NinebotLab/releases/download/v1.5.131/NinebotLab-1.5.131-debug.apk",
+  "apk_mirror": "https://cdn.jsdelivr.net/gh/Anmoeny/NinebotLab@main/releases/NinebotLab-1.5.131-debug.apk",
+  "apk_name": "NinebotLab-1.5.131-debug.apk",
+  "apk_size": 4224106
 }

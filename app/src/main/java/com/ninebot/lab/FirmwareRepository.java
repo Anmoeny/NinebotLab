@@ -466,10 +466,8 @@ final class FirmwareRepository {
         String cached = prefs(context).getString(keySha(source.id), "");
         try {
             String feed = fetch(source.atomFeed(), 6000);
-            java.util.regex.Matcher matcher =
-                    java.util.regex.Pattern.compile("Grit::Commit/([0-9a-f]{40})").matcher(feed);
-            if (matcher.find()) {
-                String sha = matcher.group(1);
+            String sha = firstCommitSha(feed);
+            if (!sha.isEmpty()) {
                 RESOLVED_SHA.put(source.id, sha);
                 prefs(context).edit().putString(keySha(source.id), sha).apply();
                 return sha;
@@ -478,6 +476,15 @@ final class FirmwareRepository {
         }
         if (cached != null && !cached.isEmpty()) RESOLVED_SHA.put(source.id, cached);
         return cached == null ? "" : cached;
+    }
+
+    /** atom 里的 Grit::Commit/<sha>；万一回的是 commits 页 JSON，提交号在 "oid" 字段里。 */
+    private static String firstCommitSha(String text) {
+        java.util.regex.Matcher matcher =
+                java.util.regex.Pattern.compile("Grit::Commit/([0-9a-f]{40})").matcher(text);
+        if (matcher.find()) return matcher.group(1);
+        matcher = java.util.regex.Pattern.compile("\"oid\"\\s*:\\s*\"([0-9a-f]{40})\"").matcher(text);
+        return matcher.find() ? matcher.group(1) : "";
     }
 
     /** 较弱来源的清单如果比缓存还少，说明它落后了，宁可保留缓存。 */
@@ -564,11 +571,19 @@ final class FirmwareRepository {
     /** GitHub 目录页里 react-app 的 embeddedData 带着当前条目表，没有文件大小。 */
     private static List<Entry> parseGitHubHtml(String html, Source source) throws Exception {
         List<Entry> list = new ArrayList<>();
-        java.util.regex.Matcher block = java.util.regex.Pattern.compile(
-                "<script type=\"application/json\" data-target=\"react-app\\.embeddedData\">(.*?)</script>",
-                java.util.regex.Pattern.DOTALL).matcher(html);
-        if (!block.find()) return list;
-        JSONObject payload = new JSONObject(block.group(1)).optJSONObject("payload");
+        String body = html == null ? "" : html.trim();
+        String payloadText = null;
+        if (body.startsWith("{")) {
+            // 被当成 JSON 回时 payload 就在正文里（结构一样），直接拿来用
+            payloadText = body;
+        } else {
+            java.util.regex.Matcher block = java.util.regex.Pattern.compile(
+                    "<script type=\"application/json\" data-target=\"react-app\\.embeddedData\">(.*?)</script>",
+                    java.util.regex.Pattern.DOTALL).matcher(html);
+            if (block.find()) payloadText = block.group(1);
+        }
+        if (payloadText == null) return list;
+        JSONObject payload = new JSONObject(payloadText).optJSONObject("payload");
         if (payload == null) return list;
         String folderPath = source.path.replaceAll("/$", "");
         JSONObject route = payload.optJSONObject("codeViewTreeRoute");
@@ -770,7 +785,10 @@ final class FirmwareRepository {
         connection.setConnectTimeout(timeoutMs);
         connection.setReadTimeout(timeoutMs);
         connection.setRequestProperty("User-Agent", USER_AGENT);
-        connection.setRequestProperty("Accept", "application/json");
+        // 不能统一写 Accept: application/json —— GitHub 看到它对目录页 / commits.atom
+        // 会直接回 react-app 的 JSON（没有 <script> 外壳也没有 Grit::Commit 标记），
+        // 目录页实时索引和提交号解析都会落空，新固件就刷不出来。*/* 各接口都回默认格式。
+        connection.setRequestProperty("Accept", "*/*");
         try {
             int code = connection.getResponseCode();
             if (code != 200) throw new Exception("HTTP " + code);
