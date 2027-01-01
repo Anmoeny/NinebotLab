@@ -8,6 +8,9 @@
 | dz110pmk2.仪表控制器.V1.6.3.BIN | DZ 110p MK2 | TFT（0x23） |
 | F2Z110MAX_DIS_2401.bin | F2z 110 MAX | DIS（0x01） |
 | F2Z110MAX_TFT.bin | F2z 110 MAX | TFT（0x23） |
+| FZMIX_2025_DIS_0D07_未解速.bin | FzMIX 2025 | DIS（0x01） |
+| FZMIX_2025_DIS_0D07_解25.bin | FzMIX 2025 | DIS（0x01） |
+| FZMIX_2025_TFT_0155.bin | FzMIX 2025 | TFT（0x23） |
 | f90m.仪表控制器.V2.5.11.BIN | F90 M & FZ MIX | TFT（0x23） |
 | f90m.电机控制器.V6.4.5.BIN | F90 M & FZ MIX | DIS（0x01） |
 | MMax110MK2.bin | MMAX110MK2 | DIS（0x01） |
