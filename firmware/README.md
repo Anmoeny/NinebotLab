@@ -20,6 +20,7 @@
 | mzmix.电机控制器.V2.6.6.BIN | MZ MIX | DIS（0x01） |
 | mzmix.铅酸计量板.V2.8.7.BIN | MZ MIX | 计量板，不属于上述两个槽位 |
 | n370c.仪表控制器.V1.5.1.BIN | N3 70C | TFT（0x23） |
+| N385C_DIS_0151_decrypted.bin | N3 85C | DIS（0x01），已解密明文（RAW N2VC1） |
 | nzmix.仪表控制器.V1.3.14.bin | NZ MIX | TFT（0x23） |
 | nzmix.铅酸计量板.V2.8.6.BIN | NZ MIX | 计量板，不属于上述两个槽位 |
 
